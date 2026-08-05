@@ -1,0 +1,40 @@
+name: MadReader
+options:
+  bundleIdPrefix: com.madreader
+  deploymentTarget:
+    macOS: "14.0"
+  developmentLanguage: zh-Hans
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    PRODUCT_NAME: MadReader
+    GENERATE_INFOPLIST_FILE: NO
+    INFOPLIST_FILE: MadReader/Info.plist
+    # Native, fast, small binary.
+    DEAD_CODE_STRIPPING: YES
+    STRIP_INSTALLED_PRODUCT: YES
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+targets:
+  MadReader:
+    type: application
+    platform: macOS
+    sources:
+      - path: MadReader
+        excludes:
+          - "Info.plist"
+      - path: MadReader/Assets.xcassets
+        type: group
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.madreader.app
+        # Direct distribution: no sandbox → free file access, fastest path.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        # Support dragging folders onto the Dock icon.
+        LSUIElement: NO

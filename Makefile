@@ -1,0 +1,94 @@
+# MadReader — build helpers (works with Command Line Tools, no Xcode needed)
+APP      := MadReader
+CONFIG   ?= Debug
+BUILDDIR ?= build
+APPBUNDLE := $(BUILDDIR)/$(APP).app
+DMG      := $(BUILDDIR)/MadReader.dmg
+
+# Source layout
+SRC      := MadReader
+RESOURCES := $(SRC)/Resources
+ASSETS   := $(SRC)/Assets.xcassets
+
+# Toolchain
+SDK      := $(shell xcrun --sdk macosx --show-sdk-path)
+SWIFTC   := swiftc
+
+# All Swift sources
+SWIFTSRC := $(shell find $(SRC) -name '*.swift')
+
+.PHONY: all gen build run dmg clean resources help probe
+
+all: gen build
+
+# Generate the Xcode project (for editing in Xcode; not required to build here)
+gen:
+	@if command -v xcodegen >/dev/null 2>&1; then xcodegen generate; \
+	else echo "xcodegen not installed — skipping (not required for direct build)"; fi
+
+# Probe: list framework availability (diagnostic)
+probe:
+	@echo "SDK: $(SDK)"; \
+	ls "$(SDK)/System/Library/Frameworks/SwiftUI.framework" >/dev/null 2>&1 && echo "SwiftUI: YES" || echo "SwiftUI: NO"
+
+# Compile the Swift sources and assemble a .app bundle directly via swiftc.
+build: resources
+	@mkdir -p $(BUILDDIR)
+	@echo "==> Compiling $(words $(SWIFTSRC)) Swift files ($(CONFIG))…"
+	@OPT=$$(if [ "$(CONFIG)" = "Release" ]; then echo "-O"; else echo "-Onone"; fi); \
+	$(SWIFTC) \
+		-target arm64-apple-macos14 \
+		-sdk "$(SDK)" \
+		-parse-as-library \
+		-module-name $(APP) \
+		$$OPT \
+		$(SWIFTSRC) \
+		-o $(BUILDDIR)/$(APP) \
+		-framework SwiftUI -framework WebKit -framework AppKit \
+		-Xlinker -rpath -Xlinker @executable_path/../Frameworks
+	@echo "==> Assembling $(APPBUNDLE)"
+	@mkdir -p "$(APPBUNDLE)/Contents/MacOS" "$(APPBUNDLE)/Contents/Resources"
+	@cp $(BUILDDIR)/$(APP) "$(APPBUNDLE)/Contents/MacOS/$(APP)"
+	@# Resolve Xcode build-variable placeholders in Info.plist (we bypass xcodebuild).
+	@sed -e 's/$$(EXECUTABLE_NAME)/$(APP)/g' \
+	     -e 's/$$(PRODUCT_BUNDLE_IDENTIFIER)/com.madreader.app/g' \
+	     -e 's/$$(CURRENT_PROJECT_VERSION)/1/g' \
+	     -e 's/$$(MARKETING_VERSION)/1.0.0/g' \
+	     -e 's/$$(MACOSX_DEPLOYMENT_TARGET)/14.0/g' \
+	     "$(SRC)/Info.plist" > "$(APPBUNDLE)/Contents/Info.plist"
+	@# Copy JS/CSS resources into the bundle
+	@cp $(RESOURCES)/js/*.js "$(APPBUNDLE)/Contents/Resources/" 2>/dev/null || true
+	@cp $(RESOURCES)/css/*.css "$(APPBUNDLE)/Contents/Resources/" 2>/dev/null || true
+	@echo "Built: $(APPBUNDLE)"
+
+# Compile assets to .car (best-effort; needs full Xcode's actool — skip if unavailable).
+resources:
+	@if actool --version >/dev/null 2>&1; then \
+		mkdir -p $(BUILDDIR)/assets; \
+		actool --output-format human-readable-text --notices --warnings \
+			--platform macosx --target-device mac \
+			--minimum-deployment-target 14.0 \
+			--output-partial-info-plist $(BUILDDIR)/assets.plist \
+			--compile $(BUILDDIR)/assets "$(ASSETS)" || \
+			echo "(actool failed — skipping Assets.car; app still runs)"; \
+	else echo "(actool unavailable — skipping Assets.car; app still runs)"; fi
+
+# Open the built app
+run: build
+	@open "$(APPBUNDLE)"
+
+# Package a distributable .dmg
+dmg: build
+	@rm -f $(DMG)
+	@hdiutil create -volname "$(APP)" -srcfolder "$(APPBUNDLE)" -ov -format UDZO $(DMG) 2>/dev/null
+	@echo "Built: $(DMG)"
+
+clean:
+	@rm -rf $(BUILDDIR) $(APP).xcodeproj *.xcworkspace
+	@echo "cleaned"
+
+help:
+	@echo "Targets: gen | build | run | dmg | clean | probe"
+	@echo "  build  — compile via swiftc into $(APPBUNDLE) (no Xcode required)"
+	@echo "  run    — build + open"
+	@echo "  dmg    — build + package .dmg"
