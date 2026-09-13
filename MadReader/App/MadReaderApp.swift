@@ -39,6 +39,15 @@ struct MadReaderApp: App {
             }
         }
         CommandGroup(after: .textEditing) {
+            Button("查找…") {
+                if state.selectedFile != nil { state.isFindVisible = true }
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            Button("刷新") { state.refresh() }
+                .keyboardShortcut("r", modifiers: .command)
+            Button("大纲") { state.isOutlineVisible.toggle() }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+            Divider()
             Button("上一个文件") { state.moveSelection(by: -1) }
                 .keyboardShortcut(.upArrow, modifiers: [])
             Button("下一个文件") { state.moveSelection(by: 1) }
@@ -55,7 +64,7 @@ struct MadReaderApp: App {
         } else if FileNode.kind(of: url) == .markdown {
             // A single .md: open its folder and select the file.
             state.open(url.deletingLastPathComponent())
-            state.selectedFile = FileNode(url: url)
+            state.selectExplicitly(FileNode(url: url))
         }
         bringToFront()
     }

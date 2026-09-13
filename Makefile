@@ -14,6 +14,15 @@ ASSETS   := $(SRC)/Assets.xcassets
 SDK      := $(shell xcrun --sdk macosx --show-sdk-path)
 SWIFTC   := swiftc
 
+# CLT's macOS 26+ SDK implements SwiftUI property wrappers as macros, but CLT
+# doesn't ship the SwiftUIMacros plugin (full Xcode does) → build fails with
+# "plugin for module 'SwiftUIMacros' not found". The 15.2 SDK still has plain
+# property wrappers, so prefer it when present.
+LEGACY_SDK := /Library/Developer/CommandLineTools/SDKs/MacOSX15.2.sdk
+ifneq ($(wildcard $(LEGACY_SDK)),)
+  SDK := $(LEGACY_SDK)
+endif
+
 # All Swift sources
 SWIFTSRC := $(shell find $(SRC) -name '*.swift')
 

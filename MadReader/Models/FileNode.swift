@@ -35,8 +35,15 @@ final class FileNode: ObservableObject, Hashable, Identifiable, @unchecked Senda
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             return .folder
         }
-        let ext = url.pathExtension.lowercased()
-        return (ext == "md" || ext == "markdown" || ext == "mdown" || ext == "mkd") ? .markdown : .other
+        return isMarkdownPath(url) ? .markdown : .other
+    }
+
+    /// Markdown test by extension alone (no filesystem access).
+    static func isMarkdownPath(_ url: URL) -> Bool {
+        switch url.pathExtension.lowercased() {
+        case "md", "markdown", "mdown", "mkd": return true
+        default: return false
+        }
     }
 
     static func == (lhs: FileNode, rhs: FileNode) -> Bool { lhs.url == rhs.url }

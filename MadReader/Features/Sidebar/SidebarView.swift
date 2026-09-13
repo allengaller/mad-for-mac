@@ -50,6 +50,12 @@ struct NodeRow: View {
                     ProgressView().controlSize(.small)
                         .padding(.leading, CGFloat(depth + 1) * 12)
                         .listRowSeparator(.hidden)
+                        // Re-opening the same folder recreates FileNodes but
+                        // reuses rows (identity = URL), so onChange(of: expanded)
+                        // never fires again — load on first appearance too.
+                        .onAppear {
+                            if !node.isLoaded { state.loadChildren(of: node) }
+                        }
                 }
             } label: {
                 Label {

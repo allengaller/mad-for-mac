@@ -5,7 +5,8 @@ import Foundation
 /// Designed for speed on large trees: only immediate children are enumerated
 /// per call, hidden/ignored directories are skipped, and results are sorted
 /// (folders first, then alphabetical). Non-`.md` files are filtered out so
-/// the sidebar stays focused.
+/// the sidebar stays focused. Directory flags come from the resource values
+/// prefetched during enumeration — no per-entry `stat` syscalls.
 final class FileTreeLoader {
     /// Directory names that are never traversed (VCS, build output, etc.).
     static let ignoredDirs: Set<String> = [
@@ -20,7 +21,7 @@ final class FileTreeLoader {
     static func loadChildren(of url: URL) -> [FileNode] {
         guard let raw = try? FileManager.default.contentsOfDirectory(
             at: url,
-            includingPropertiesForKeys: [.isDirectoryKey, .localizedNameKey],
+            includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) else { return [] }
 
@@ -30,14 +31,21 @@ final class FileTreeLoader {
             let name = entry.lastPathComponent
             if shouldSkip(name) { continue }
 
-            // Resolve directory flag from the fetched resource values (one stat pass).
-            var isDir: ObjCBool = false
-            FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDir)
-            let kind: FileNode.Kind = isDir.boolValue ? .folder : FileNode.kind(of: entry)
+            // Directory flag from the prefetched values; fall back to one
+            // stat only if the value is unavailable (broken symlinks etc.).
+            var isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory
+            if isDir == nil {
+                var flag: ObjCBool = false
+                isDir = FileManager.default.fileExists(atPath: entry.path, isDirectory: &flag)
+                    ? flag.boolValue : false
+            }
 
             // Keep folders always; keep only markdown files.
-            if kind == .other { continue }
-            nodes.append(FileNode(url: entry, kind: kind))
+            guard let kind: FileNode.Kind = (isDir ?? false)
+                ? .folder
+                : (FileNode.isMarkdownPath(entry) ? .markdown : nil)
+            else { continue }
+            nodes.append(FileNode(url: entry, name: name, kind: kind))
         }
 
         // Folders first, then files; both alphabetical, case-insensitive.

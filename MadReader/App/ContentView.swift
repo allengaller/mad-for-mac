@@ -13,6 +13,11 @@ struct ContentView: View {
                 WelcomeScreen()
             }
         }
+        .onAppear {
+            // No compiled AppIcon asset (actool-less builds) — brand the Dock
+            // with the same vector mark the welcome screen shows.
+            NSApp.applicationIconImage = MadLogo.appIconImage()
+        }
     }
 
     @ViewBuilder
@@ -23,6 +28,13 @@ struct ContentView: View {
         } detail: {
             ReaderView()
         }
+        // Scene-level inspector: macOS treats it as a trailing column with the
+        // same floating treatment as the sidebar — symmetric corners. Nesting
+        // it inside the detail column clips it to that column instead.
+        .inspector(isPresented: $state.isOutlineVisible) {
+            OutlinePanel()
+        }
+        .navigationTitle(state.selectedFile?.name ?? "")
         .navigationSubtitle(root.lastPathComponent)
     }
 }

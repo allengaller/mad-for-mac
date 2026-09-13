@@ -9,12 +9,10 @@ final class AppState: ObservableObject {
     static let shared = AppState()
 
     /// The root folder the user opened. `nil` shows the welcome screen.
-    @Published var rootFolder: URL? {
-        didSet {
-            guard rootFolder != oldValue else { return }
-            openRoot(rootFolder)
-        }
-    }
+    /// Set only through `open(_:)` — which also applies the change — so the
+    /// value and the loaded tree can never diverge (a didSet would be skipped
+    /// for assignments made during init, which silently broke launch-restore).
+    @Published var rootFolder: URL?
 
     /// The flat, ordered list of nodes currently visible (expanded) in the tree.
     /// Used for ↑/↓ keyboard navigation.
@@ -32,23 +30,50 @@ final class AppState: ObservableObject {
     /// Most-recent folders for the welcome screen / menu.
     @Published var recentFolders: [URL] = []
 
+    /// Bumped when the open document should be re-read (⌘R, or the file was
+    /// touched on disk). `ReaderView` passes it into the WebView load key.
+    @Published private(set) var refreshToken = 0
+
+    /// Heading outline of the current document (fetched after page load).
+    @Published var outline: [OutlineItem] = []
+
+    /// Visibility of the find bar and the outline inspector.
+    @Published var isFindVisible = false
+    @Published var isOutlineVisible = false
+
     /// Set true right after opening a root so the first load auto-selects a file.
     private var pendingAutoSelect = false
+
+    /// Folder loads currently in flight — dedupes the multiple triggers
+    /// (toggle, sidebar onChange, row onAppear) for the same folder.
+    private var loadingURLs: Set<URL> = []
+
+    /// Recursive watcher on the open folder (debounced FSEvents).
+    private lazy var watcher = FolderWatcher { [weak self] paths in
+        self?.handleFilesystemEvents(paths)
+    }
 
     private init() {
         recentFolders = BookmarkStore.shared.recentFolders
         if let last = BookmarkStore.shared.lastFolder {
+            // Init can't route through `open` (no didSet involved anymore) —
+            // set the published value and apply it explicitly.
+            rootFolder = last
             openRoot(last)
         }
     }
 
-    /// Open a folder from disk (e.g., via ⌘O or drag-drop).
+    /// Open a folder from disk (⌘O, drag-drop, recents, in-document links).
+    /// Re-opening the current folder is a no-op (the tree is already live).
     func open(_ url: URL) {
+        guard url != rootFolder else { return }
         rootFolder = url
+        openRoot(url)
     }
 
     private func openRoot(_ url: URL?) {
         guard let url else {
+            watcher.stop()
             rootNode = nil
             flatNodes = []
             selectedFile = nil
@@ -65,6 +90,8 @@ final class AppState: ObservableObject {
         expandedURLs = [root.url]
         // Mark that the first successful load should auto-select a markdown file.
         pendingAutoSelect = true
+        // Track the folder so tree and document refresh on external changes.
+        watcher.start(url: url)
         // Kick off the (async) load; selection happens in the completion callback
         // once children actually exist — this eliminates the old race condition.
         loadChildren(of: root)
@@ -83,18 +110,73 @@ final class AppState: ObservableObject {
         rebuildFlat()
     }
 
+    /// ⌘R: re-enumerate every loaded folder and re-read the open document.
+    func refresh() {
+        guard rootNode != nil else { return }
+        reloadLoadedFolders()
+        refreshToken += 1
+    }
+
+    /// Debounced FSEvents callback: refresh the tree; re-read the open
+    /// document only when the batch actually touched its file (so unrelated
+    /// writes elsewhere in the repo don't reset the reader scroll position).
+    func handleFilesystemEvents(_ paths: [String]) {
+        guard rootNode != nil else { return }
+        reloadLoadedFolders()
+        if let selected = selectedFile, paths.contains(selected.url.path) {
+            refreshToken += 1
+        }
+    }
+
+    /// Force-reload children of every folder that has been loaded so far
+    /// (expansion and selection survive — nodes are reused in place).
+    private func reloadLoadedFolders() {
+        guard let root = rootNode else { return }
+        var stack = [root]
+        while let node = stack.popLast() {
+            if node.isLoaded {
+                loadChildren(of: node, force: true)
+                stack.append(contentsOf: (node.children ?? []).filter(\.isFolder))
+            }
+        }
+        rebuildFlat()
+    }
+
+    /// Select a file that was named explicitly by an open event (a dropped or
+    /// double-clicked .md, an in-document link). Suppresses the pending
+    /// auto-select so the explicit target is not overwritten by the first
+    /// markdown file of the folder once its children finish loading.
+    func selectExplicitly(_ node: FileNode) {
+        pendingAutoSelect = false
+        selectedFile = node
+    }
+
     /// Background-load children, then refresh ordering on the main thread.
     /// On the first load after opening a root, auto-select the first markdown file.
-    func loadChildren(of node: FileNode) {
+    /// `force` re-enumerates already-loaded folders (disk-change refresh).
+    func loadChildren(of node: FileNode, force: Bool = false) {
+        guard force || !node.isLoaded, !loadingURLs.contains(node.url) else { return }
+        loadingURLs.insert(node.url)
         let url = node.url
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let kids = FileTreeLoader.loadChildren(of: url)
             DispatchQueue.main.async {
                 guard let self else { return }
-                node.children = kids
+                self.loadingURLs.remove(url)
+                // A folder switch may have created a new node for the same URL
+                // while this load was in flight — deliver to the live one.
+                let target: FileNode
+                if let root = self.rootNode, node !== root, node.url == root.url {
+                    target = root
+                } else {
+                    target = node
+                }
+                target.children = kids
+                // Collapsed while loading: children are cached; the next
+                // expand re-renders them, so no rebuild is needed now.
+                guard self.expandedURLs.contains(target.url) else { return }
                 self.rebuildFlat()
-                // Bug A fix: only now do children exist, so select here.
-                if self.pendingAutoSelect {
+                if target === self.rootNode, self.pendingAutoSelect {
                     self.pendingAutoSelect = false
                     self.selectFirstMarkdown()
                 }
