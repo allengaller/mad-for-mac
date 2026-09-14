@@ -53,20 +53,38 @@ final class AppState: ObservableObject {
         self?.handleFilesystemEvents(paths)
     }
 
+    /// Folder whose security-scoped access is currently held (sandbox).
+    private var accessedURL: URL?
+
     private init() {
-        recentFolders = BookmarkStore.shared.recentFolders
-        if let last = BookmarkStore.shared.lastFolder {
-            // Init can't route through `open` (no didSet involved anymore) —
-            // set the published value and apply it explicitly.
-            rootFolder = last
-            openRoot(last)
+        let store = BookmarkStore.shared
+        recentFolders = store.recentDatas().compactMap { store.resolve($0) }
+        if let data = store.lastFolderData(), let url = store.resolve(data) {
+            beginScopeAccess(to: url)
+            rootFolder = url
+            openRoot(url)
         }
+    }
+
+    /// Hold security-scoped access for the whole session the folder is open.
+    /// No-op outside the sandbox; safe to call repeatedly for the same URL.
+    private func beginScopeAccess(to url: URL) {
+        if accessedURL != url {
+            accessedURL?.stopAccessingSecurityScopedResource()
+            accessedURL = nil
+        }
+        _ = url.startAccessingSecurityScopedResource()
+        accessedURL = url
     }
 
     /// Open a folder from disk (⌘O, drag-drop, recents, in-document links).
     /// Re-opening the current folder is a no-op (the tree is already live).
     func open(_ url: URL) {
         guard url != rootFolder else { return }
+        BookmarkStore.shared.recordOpen(url)
+        recentFolders = BookmarkStore.shared.recentDatas()
+            .compactMap { BookmarkStore.shared.resolve($0) }
+        beginScopeAccess(to: url)
         rootFolder = url
         openRoot(url)
     }
@@ -74,6 +92,8 @@ final class AppState: ObservableObject {
     private func openRoot(_ url: URL?) {
         guard let url else {
             watcher.stop()
+            accessedURL?.stopAccessingSecurityScopedResource()
+            accessedURL = nil
             rootNode = nil
             flatNodes = []
             selectedFile = nil
@@ -81,8 +101,8 @@ final class AppState: ObservableObject {
             pendingAutoSelect = false
             return
         }
-        BookmarkStore.shared.lastFolder = url
-        recentFolders = BookmarkStore.shared.recentFolders
+        // Persistence (bookmark + recents) is handled by `open()`; `openRoot`
+        // only applies the folder to the live tree.
 
         let root = FileNode(url: url, kind: .folder)
         rootNode = root

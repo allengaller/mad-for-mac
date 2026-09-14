@@ -177,7 +177,6 @@ struct MadLogo: View {
             .offset(x: -30, y: -30)
         }
         .frame(width: 74, height: 74)
-        .offset(y: -5)
     }
 
     private func eye(x: CGFloat) -> some View {
@@ -206,11 +205,19 @@ struct MadLogo: View {
             .offset(x: 21, y: 22)
     }
 
-    /// Render the mark at Dock-icon resolution.
+    /// Render the mark at Dock-icon resolution. The mark is designed at 96pt
+    /// with fixed-size features, so lay it out at 96 and scale up as a whole —
+    /// laying out directly at 512 would leave the face tiny inside the badge.
     @MainActor
     static func appIconImage() -> NSImage {
         let size = NSSize(width: 512, height: 512)
-        let view = NSHostingView(rootView: MadLogo().frame(width: 512, height: 512))
+        let designSize: CGFloat = 96
+        let view = NSHostingView(
+            rootView: MadLogo()
+                .frame(width: designSize, height: designSize)
+                .scaleEffect(size.width / designSize)
+                .frame(width: size.width, height: size.height)
+        )
         view.frame = NSRect(origin: .zero, size: size)
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {

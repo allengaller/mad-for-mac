@@ -11,7 +11,7 @@
 - 📑 **大纲面板** — ⇧⌘T 打开文档标题大纲，点击直达对应章节。
 - ⚡ **秒开渲染** — WKWebView + 本地 marked.js / highlight.js，无网络依赖。
 - 🎨 **精致排版** — 优秀的 CSS 排版，跟随系统暗色模式。
-- 🪶 **极简原生** — Swift + SwiftUI，无沙盒、无依赖、内存占用极低。
+- 🪶 **极简原生** — Swift + SwiftUI，无依赖、内存占用极低；App Store 沙盒可选（见 [APP_STORE_CN.md](APP_STORE_CN.md)）。
 - ⌨️ **键盘友好** — ↑↓ 切换文件、⌘F 页内查找、⌘R 刷新、Esc 关闭查找。
 
 ## 构建

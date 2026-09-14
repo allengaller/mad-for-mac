@@ -23,7 +23,9 @@
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <!-- Markdown files can be opened directly; folders are handled via the app's
-         own open-panel / drag-drop so macOS never spawns a window per folder. -->
+         own open-panel / drag-drop so macOS never spawns a window per folder.
+         Declaring public.folder lets a sandboxed build receive folder "open"
+         events (Launch Services grants access for declared types). -->
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -36,7 +38,20 @@
                 <string>net.daringfireball.markdown</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
     </array>
+    <!-- No encryption at all → export-compliance declaration (China/App Store). -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>NSHumanReadableCopyright</key>
     <string>MadReader</string>
     <key>NSHighResolutionCapable</key>

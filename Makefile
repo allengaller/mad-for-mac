@@ -26,7 +26,14 @@ endif
 # All Swift sources
 SWIFTSRC := $(shell find $(SRC) -name '*.swift')
 
-.PHONY: all gen build run dmg clean resources help probe
+# Signed installers (fill in your own identity names; see APP_STORE_CN.md)
+DIST_SIGN ?= Apple Distribution
+INST_SIGN ?= 3rd Party Mac Developer Installer
+PROFILE   ?= MadReader.provisionprofile
+ENTITLEMENTS := MadReader.entitlements
+MASPKG    := $(BUILDDIR)/MadReader-mas.pkg
+
+.PHONY: all gen build run dmg mas clean resources help probe
 
 all: gen build
 
@@ -92,12 +99,27 @@ dmg: build
 	@hdiutil create -volname "$(APP)" -srcfolder "$(APPBUNDLE)" -ov -format UDZO $(DMG) 2>/dev/null
 	@echo "Built: $(DMG)"
 
+# Sign + package for Mac App Store. Prerequisites (see APP_STORE_CN.md):
+#   - Apple Distribution & 3rd Party Mac Developer Installer certificates in keychain
+#   - $(PROFILE) downloaded from the developer portal (Mac App Store profile)
+#   make mas DIST_SIGN="Apple Distribution: YOUR NAME (TEAMID)" \
+#            INST_SIGN="3rd Party Mac Developer Installer: YOUR NAME (TEAMID)"
+mas: build
+	@test -f "$(PROFILE)" || { echo "Missing $(PROFILE) — download the Mac App Store provisioning profile first."; exit 1; }
+	@cp "$(PROFILE)" "$(APPBUNDLE)/Contents/embedded.provisionprofile"
+	codesign -f -s "$(DIST_SIGN)" --entitlements "$(ENTITLEMENTS)" --timestamp "$(APPBUNDLE)"
+	codesign --verify --verbose=2 "$(APPBUNDLE)"
+	productbuild --component "$(APPBUNDLE)" /Applications \
+		--sign "$(INST_SIGN)" "$(MASPKG)"
+	@echo "Built: $(MASPKG) — upload via Transporter."
+
 clean:
 	@rm -rf $(BUILDDIR) $(APP).xcodeproj *.xcworkspace
 	@echo "cleaned"
 
 help:
-	@echo "Targets: gen | build | run | dmg | clean | probe"
+	@echo "Targets: gen | build | run | dmg | mas | clean | probe"
 	@echo "  build  — compile via swiftc into $(APPBUNDLE) (no Xcode required)"
 	@echo "  run    — build + open"
-	@echo "  dmg    — build + package .dmg"
+	@echo "  dmg    — build + package .dmg (direct distribution)"
+	@echo "  mas    — build + sign + package .pkg for Mac App Store (see APP_STORE_CN.md)"
