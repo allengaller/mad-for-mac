@@ -38,10 +38,6 @@ Carthage/Build/
 *.app.dSYM.zip
 *.app.dSYM
 
-# Code signing / App Store artifacts
-MadReader.provisionprofile
-*.pkg
-
 # Local session artifacts (assistant plans, ad-hoc notes)
 .zcode/
 

@@ -31,7 +31,7 @@
 | 离线、零依赖 | JS/CSS 全部随包，WebView 不联网 | 包体 ~3.9MB（主要是 mermaid 3.4MB） |
 | 渲染秒开 | WebView 进程级复用；HTML 模板只组装一次；mermaid 按需注入 | 单 WebView 串行装载，靠 generation token 防串台 |
 | 大目录不卡 | 后台枚举 + 预取 `isDirectory`，过滤噪音目录 | 磁盘变更刷新会重枚举已加载目录 |
-| 双发行形态 | 同一二进制，沙盒与否由签名 entitlements 决定 | App Store 版首次需重选目录（书签迁移限制） |
+| 本地自用 | 无账号 / 无沙盒依赖；`make run`、`make dmg` 即用 | 不提供上架与对外分发通道（按需求已移除） |
 | 键盘优先 | 菜单命令直接驱动 `AppState` | — |
 
 ---
@@ -44,8 +44,7 @@ flowchart LR
     FS[(本地 Markdown 目录)] -->|FSEvents 变更事件| App
     App -->|最近打开 / 文档树| User
     App -->|外链 http / https / mailto| Browser[默认浏览器]
-    App -->|bookmark / recents| Defaults[(UserDefaults<br/>沙盒内存于容器)]
-    App -.->|可选| ASC[App Store 分发]
+    App -->|bookmark / recents| Defaults[(UserDefaults<br/>本地偏好)]
 ```
 
 应用完全离线：不发起任何网络请求，外部链接一律交给默认浏览器。
@@ -429,20 +428,19 @@ flowchart TB
 
 ---
 
-## 12. 沙盒与持久化
+## 12. 目录持久化与恢复
 
 ```mermaid
 stateDiagram-v2
-    [*] --> 无访问: 首次启动（欢迎页）
-    无访问 --> 持权中: ⌘O / 拖放 / 外部打开
-    持权中 --> 持权中: 切换目录 stop + start
-    持权中 --> 已持久化: recordOpen() 写 bookmark + recents
-    已持久化 --> 持权中: 下次启动 resolve(bookmark) 成功
-    已持久化 --> 无访问: 目录被删 / 书签失效（自动过滤）
-    持权中 --> 无访问: openRoot(nil)
+    [*] --> 无目录: 首次启动（欢迎页）
+    无目录 --> 已打开: ⌘O / 拖放 / 外部打开
+    已打开 --> 已打开: 切换目录
+    已打开 --> 已持久化: recordOpen() 写 bookmark + recents
+    已持久化 --> 已打开: 下次启动 resolve(bookmark) 成功
+    已持久化 --> 无目录: 目录被删 / 书签失效（自动过滤）
 ```
 
-- 同一二进制两种形态：`make dmg` 产物非沙盒（`ENABLE_APP_SANDBOX: NO`）；`make mas` 用 `MadReader.entitlements` 签名即沙盒版。`startAccessingSecurityScopedResource()` 在非沙盒下是安全 no-op。
+- 应用按本地自用设计：不签名沙盒，`startAccessingSecurityScopedResource()` 仅作为 no-op 兼容调用保留，书签本身承担"轻量持久化"职责。
 - 持久化键：`MR.lastFolderBM` / `MR.recentBM`（bookmark Data）。旧版本路径键 `MR.lastFolder` / `MR.recentFolders` 在首次启动时尽力迁移。
 - 最近列表最多 8 条，重复打开去重置顶；解析失败 / 目录不存在的条目直接丢弃。
 
@@ -458,10 +456,7 @@ flowchart LR
     PLIST[Info.plist 占位符替换] --> APP
     ASSETS[Assets.xcassets<br/>AppIcon 全尺寸] -.->|actool --app-icon 可用时| APP
     BIN --> APP[build/MadReader.app]
-    APP -->|hdiutil UDZO + ad-hoc 重签| DMG[MadReader.dmg<br/>本机 / 内测分发]
-    APP -->|make notarize：Developer ID + notarytool + staple| NDMG[已公证 .dmg<br/>对外直发]
-    APP -->|codesign + productbuild| PKG[MadReader-mas.pkg<br/>Transporter 上传]
-    PKG --> ASC[App Store Connect]
+    APP -->|hdiutil UDZO + ad-hoc 重签| DMG[MadReader.dmg<br/>本机备份 / 内测]
 ```
 
 - 优先使用 CLT 的 macOS 15.2 SDK：CLT 新版 SDK 的 SwiftUI 宏属性包装器依赖 `SwiftUIMacros` 插件，而纯 CLT 环境不带该插件；完整 Xcode 环境自动走默认 SDK。
@@ -469,8 +464,7 @@ flowchart LR
 - AppIcon 全部尺寸由 `Scripts/GenerateAppIcon.swift` 以矢量重绘（`make icon`，几何与 `MadLogo` 一致），构建时经 `actool --app-icon` 编入 `Assets.car`。
 - `make gen`（XcodeGen）仅用于在 Xcode 中编辑，不参与产物构建。
 - `.dmg` 目标在打包前做 ad-hoc 重签，规避 Apple Silicon 上未签名分发包"已损坏"的 Gatekeeper 提示；仅适合本机 / 内测。
-- `make notarize`（可选直发渠道）：Developer ID 签名（hardened runtime）→ notarytool 公证并 staple App 与 dmg；凭据经 `xcrun notarytool store-credentials` 存入钥匙串（见 APP_STORE_CN §7）。
-- Release workflow（`.github/workflows/release.yml`）：推送 `v*` tag → `make ci` → `make dmg` → 自动附加到 GitHub Release；当前产物为 ad-hoc 版本，对外发布前改为接入证书 Secrets 或本地 `make notarize`。
+- 项目按**个人本地使用**定位：上架（App Store）与对外分发（公证 / Release）流程已移除，历史实现可在 git 历史（≤ `4c1465d`）中找回。
 
 ---
 
@@ -481,8 +475,7 @@ flowchart LR
 | 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 6 个按模块拆分的套件（FileNode / FileTreeLoader / TreeNavigation / DocumentLoader / BookmarkStore / MarkdownRenderer），链接 6 个无 UI 依赖的源文件。覆盖：编码识别（UTF-8/BOM/UTF-16/GB18030/Latin-1 兜底）、路径与类型判定、目录枚举/过滤/排序、树扁平化与 ↑↓ 选择步进、书签往返与损坏数据、mermaid 块识别（引用/列表/CRLF）、HTML payload 转义、页面 JS 模板契约钩子 |
 | 资产一致性 `make icon-check` | 重新生成 AppIcon，与仓库比对文件集、像素尺寸与 `Contents.json`（不比 PNG 字节，避免跨 macOS 版本抖动；本地字节级验证用 `make icon && git diff`） |
 | CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner，只读权限，push / PR / 手动触发）：`make build` → `make test` → `make icon-check` |
-| Release `.github/workflows/release.yml` | 推送 `v*` tag：`make ci` → `make dmg` → 附加到 GitHub Release |
-| 发布目标 `make dmg` / `make notarize` / `make mas` | 见 [APP_STORE_CN.md](../APP_STORE_CN.md) |
+| 打包目标 `make dmg` | ad-hoc 签名的本地备份 / 内测分发包 |
 
 ---
 
@@ -493,7 +486,7 @@ flowchart LR
 - **新增文件类型**：同步修改 `FileNode.isMarkdownPath`、`Info.plist` 的 UTType 声明、`FileTreeLoader` 的过滤逻辑。
 - **动 `WebViewHost.updateNSView`**：保留 `(url, refresh)` 去重与 generation 校验，否则会出现滚动位置重置 / 快速切换串台。
 - **动文件树**：任何新状态都要考虑 FSEvents 全量重枚举后的恢复（同 URL 节点复用、展开集合、选中项）。
-- **动沙盒路径**：禁止引入绝对路径直接访问，一律走书签 + 安全作用域。
+- **动目录持久化**：目录访问统一经 `BookmarkStore` 解析（安全作用域调用在非沙盒下为 no-op），保持书签键与迁移逻辑稳定。
 - **新增/修改测试**：在 `Tests/<Module>Tests.swift` 中加套件，并在 `Tests/main.swift` 注册；断言统一走 `TestRunner`。
 - **改动品牌图形**：跑 `make icon` 重新生成 AppIcon，再 `make icon-check` 确认无漂移。
 - **提交前**：`make ci`（build + test）必须通过。

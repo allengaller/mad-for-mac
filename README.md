@@ -15,7 +15,7 @@
 - **页内查找 ⌘F** — 实时高亮全部匹配、n/N 计数、↑↓ / Enter 循环跳转、Esc 关闭。
 - **文章目录 ⇧⌘T** — 目录固定在阅读区左侧（布局与 mad-for-web 一致），滚动时高亮当前章节，点击直达；折叠状态跨启动记忆。
 - **键盘流** — ↑↓ 切换文件、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。
-- **双发行形态，同一二进制** — 直接分发 `.dmg`（非沙盒）与 App Store 沙盒版由签名时的 entitlements 决定；沙盒下用 security-scoped bookmark 持久化目录访问权。
+- **目录记忆** — 最近目录与启动恢复基于 bookmark 持久化；失效或被删除的条目自动过滤。个人自用为主，不走上架/对外分发。
 
 ## 快速开始
 
@@ -24,8 +24,7 @@
 ```bash
 make run    # 编译 → 打开 App
 make test   # 单元测试（纯 swiftc，无 Xcode / XCTest 依赖）
-make dmg    # 打包可分发的 .dmg
-make mas    # 签名 + 打 Mac App Store .pkg（见 APP_STORE_CN.md）
+make dmg    # 打包可备份/分享的 .dmg
 ```
 
 | 目标 | 说明 |
@@ -34,7 +33,6 @@ make mas    # 签名 + 打 Mac App Store .pkg（见 APP_STORE_CN.md）
 | `make gen` | 可选：用 XcodeGen 生成 `.xcodeproj`（需 `brew install xcodegen`） |
 | `make icon` | 从矢量 mark 重新生成 AppIcon 全部尺寸 |
 | `make icon-check` | 校验仓库内 AppIcon 与生成脚本一致（CI 同款门禁） |
-| `make notarize` | Developer ID 签名 + 公证 + staple 的直发 dmg（见 APP_STORE_CN.md §7） |
 | `make ci` | build + test，与 CI 一致 |
 | `make clean` | 清理构建产物 |
 
@@ -102,12 +100,10 @@ mad-for-mac/
 ├── Config/             # Version.xcconfig：版本号单一来源
 ├── docs/               # ARCHITECTURE.md 架构图解
 ├── archive/            # 旧项目归档
-├── .github/workflows/  # CI：build + test + icon-check；Release：v* tag → dmg
-├── Makefile            # build / run / test / icon / dmg / mas
+├── .github/workflows/  # CI：build + test + icon-check
+├── Makefile            # build / run / test / icon / dmg
 ├── project.yml         # XcodeGen 工程定义（可选）
-├── MadReader.entitlements
-├── LICENSE             # MIT
-└── APP_STORE_CN.md     # 中国区上架手册
+└── LICENSE             # MIT
 ```
 
 ## 已知限制
@@ -121,7 +117,6 @@ mad-for-mac/
 ## 文档
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与关键流程（diagram 解析）
-- [APP_STORE_CN.md](APP_STORE_CN.md) — 中国区上架实操手册
 
 ## License
 

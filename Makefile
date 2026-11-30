@@ -47,19 +47,7 @@ TESTSRCS := $(SRC)/Models/FileNode.swift \
             $(SRC)/Features/Reader/MarkdownRenderer.swift
 TESTBIN  := $(BUILDDIR)/MadReaderTests
 
-# Signed installers (fill in your own identity names; see APP_STORE_CN.md)
-DIST_SIGN ?= Apple Distribution
-INST_SIGN ?= 3rd Party Mac Developer Installer
-PROFILE   ?= MadReader.provisionprofile
-ENTITLEMENTS := MadReader.entitlements
-MASPKG    := $(BUILDDIR)/MadReader-mas.pkg
-
-# Direct-distribution signing / notarization (see APP_STORE_CN.md §7)
-DEVID_SIGN     ?= Developer ID Application
-NOTARY_PROFILE ?= madreader-notary
-NOTARYZIP      := $(BUILDDIR)/MadReader-notary.zip
-
-.PHONY: all gen build run test ci icon icon-check dmg notarize mas clean resources help probe
+.PHONY: all gen build run test ci icon icon-check dmg clean resources help probe
 
 all: gen build
 
@@ -167,46 +155,12 @@ dmg: build
 	@hdiutil create -volname "$(APP)" -srcfolder "$(APPBUNDLE)" -ov -format UDZO $(DMG) 2>/dev/null
 	@echo "Built: $(DMG)"
 
-# Developer ID sign + notarize + staple for direct distribution.
-# One-time setup (see APP_STORE_CN.md §7):
-#   xcrun notarytool store-credentials $(NOTARY_PROFILE) \
-#     --apple-id <id> --team-id <team> --password <app-specific-password>
-notarize: build
-	@echo "==> Signing with $(DEVID_SIGN)"
-	codesign --force --options runtime --timestamp --sign "$(DEVID_SIGN)" "$(APPBUNDLE)"
-	codesign --verify --verbose=2 "$(APPBUNDLE)"
-	@rm -f "$(NOTARYZIP)"
-	ditto -c -k --keepParent "$(APPBUNDLE)" "$(NOTARYZIP)"
-	xcrun notarytool submit "$(NOTARYZIP)" --keychain-profile "$(NOTARY_PROFILE)" --wait
-	xcrun stapler staple "$(APPBUNDLE)"
-	@rm -f "$(NOTARYZIP)" "$(DMG)"
-	@# Package and notarize the dmg as well, so first open works offline.
-	hdiutil create -volname "$(APP)" -srcfolder "$(APPBUNDLE)" -ov -format UDZO "$(DMG)"
-	codesign --force --timestamp --sign "$(DEVID_SIGN)" "$(DMG)"
-	xcrun notarytool submit "$(DMG)" --keychain-profile "$(NOTARY_PROFILE)" --wait
-	xcrun stapler staple "$(DMG)"
-	@echo "Built + notarized: $(DMG)"
-
-# Sign + package for Mac App Store. Prerequisites (see APP_STORE_CN.md):
-#   - Apple Distribution & 3rd Party Mac Developer Installer certificates in keychain
-#   - $(PROFILE) downloaded from the developer portal (Mac App Store profile)
-#   make mas DIST_SIGN="Apple Distribution: YOUR NAME (TEAMID)" \
-#            INST_SIGN="3rd Party Mac Developer Installer: YOUR NAME (TEAMID)"
-mas: build
-	@test -f "$(PROFILE)" || { echo "Missing $(PROFILE) — download the Mac App Store provisioning profile first."; exit 1; }
-	@cp "$(PROFILE)" "$(APPBUNDLE)/Contents/embedded.provisionprofile"
-	codesign -f -s "$(DIST_SIGN)" --entitlements "$(ENTITLEMENTS)" --timestamp "$(APPBUNDLE)"
-	codesign --verify --verbose=2 "$(APPBUNDLE)"
-	productbuild --component "$(APPBUNDLE)" /Applications \
-		--sign "$(INST_SIGN)" "$(MASPKG)"
-	@echo "Built: $(MASPKG) — upload via Transporter."
-
 clean:
 	@rm -rf $(BUILDDIR) $(APP).xcodeproj *.xcworkspace
 	@echo "cleaned"
 
 help:
-	@echo "Targets: gen | build | run | test | ci | icon | icon-check | dmg | notarize | mas | clean | probe"
+	@echo "Targets: gen | build | run | test | ci | icon | icon-check | dmg | clean | probe"
 	@echo "  build      — compile via swiftc into $(APPBUNDLE) (no Xcode required)"
 	@echo "  run        — build + open"
 	@echo "  test       — compile + run unit tests (no Xcode required)"
@@ -214,5 +168,3 @@ help:
 	@echo "  icon       — regenerate AppIcon PNGs from the vector mark"
 	@echo "  icon-check — fail if the checked-in AppIcon is stale"
 	@echo "  dmg    — build + ad-hoc sign + package .dmg (local share)"
-	@echo "  notarize — Developer ID sign + notarize + staple .dmg (see APP_STORE_CN.md §7)"
-	@echo "  mas    — build + sign + package .pkg for Mac App Store (see APP_STORE_CN.md)"

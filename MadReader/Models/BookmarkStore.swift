@@ -1,12 +1,11 @@
 import Foundation
 
-/// Persists the last-opened folder and the recents list as **security-scoped
-/// bookmarks**, so restore-on-launch and recents keep working inside the
-/// App Store sandbox.
+/// Persists the last-opened folder and the recents list as bookmarks, so
+/// restore-on-launch and recents survive relaunches.
 ///
-/// Same binary runs fine unsandboxed (direct distribution): the
-/// `.withSecurityScope` flag is simply inert there. On first launch the
-/// legacy path-string keys are migrated to bookmarks, best effort.
+/// The `.withSecurityScope` option is kept for format portability; it is
+/// inert in this unsandboxed, local-use build. On first launch the legacy
+/// path-string keys are migrated to bookmarks, best effort.
 final class BookmarkStore {
     static let shared = BookmarkStore()
 

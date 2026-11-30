@@ -35,6 +35,6 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.madreader.app
-        # Direct distribution: no sandbox → free file access, fastest path.
+        # Local personal build: no sandbox → free file access, fastest path.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
