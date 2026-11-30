@@ -20,8 +20,12 @@ enum MarkdownRenderer {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
     /// Produce a full HTML string for the given Markdown `source`.
-    /// `baseURL` lets relative images/links in the doc resolve against the file.
-    static func render(source: String, baseURL: URL? = nil) -> String {
+    /// `baseURL` lets relative images/links resolve against the file;
+    /// `initialScroll` restores the saved reading position; `pageKey` tags
+    /// scroll reports so stale pages cannot overwrite newer positions.
+    static func render(source: String, baseURL: URL? = nil,
+                       initialScroll: Double = 0,
+                       pageKey: String = "") -> String {
         // Embed the markdown as a JSON string (JSON string literals are valid
         // JS). Escaping "</" afterwards is JSON-legal ("\/"), so the payload
         // can never break out of the <script> element, and the decoded source
@@ -32,7 +36,12 @@ enum MarkdownRenderer {
             .replacingOccurrences(of: "</", with: "<\\/")
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        let payload = "<script>window.__mdSource = \(json);</script>"
+        let keyJSON = String(data: (try? JSONEncoder().encode(pageKey)) ?? Data(),
+                             encoding: .utf8) ?? "\"\""
+        let scroll = initialScroll.isFinite && initialScroll > 0 ? initialScroll : 0
+        let payload = """
+        <script>window.__mdSource = \(json); window.__mrInitialScroll = \(scroll); window.__mrPageKey = \(keyJSON);</script>
+        """
         // Inject payload right after the content div (the rendering script
         // below reads window.__mdSource).
         return template.replacingOccurrences(of: "<div id=\"content\"></div>",
@@ -72,17 +81,32 @@ enum MarkdownRenderer {
         mark.mr-find { background: #ffe28a; color: inherit; border-radius: 2px; padding: 0 1px; }
         mark.mr-current { background: #ff9500; color: #fff; }
         @media (prefers-color-scheme: dark) { mark.mr-find { background: rgba(255, 205, 60, 0.35); } }
+        /* Reading progress bar (2px, top edge). */
+        #mr-progress { position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 9998; opacity: 0; transition: opacity .2s ease; pointer-events: none; }
+        #mr-progress-fill { height: 100%; width: 0; background: #0a84ff; }
+        /* Code-block copy button. */
+        pre { position: relative; }
+        button.mr-copy { position: absolute; top: 6px; right: 6px; padding: 2px 8px; font-size: 11px; line-height: 1.4; color: #7a7a7a; background: rgba(127,127,127,.10); border: 1px solid rgba(127,127,127,.28); border-radius: 5px; opacity: 0; transition: opacity .15s ease; cursor: pointer; }
+        pre:hover > button.mr-copy { opacity: 1; }
+        @media (prefers-color-scheme: dark) { button.mr-copy { color: #b0b0b0; } }
+        /* Image lightbox. */
+        #content img { cursor: zoom-in; }
+        .mr-lightbox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.85); z-index: 9999; cursor: zoom-out; }
+        .mr-lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
         </style>
         <script>\(marked)</script>
         <script>\(hljs)</script>
         </head>
         <body>
+        <div id="mr-progress"><div id="mr-progress-fill"></div></div>
         <div id="content"></div>
         <script>
         (function () {
           var content = document.getElementById('content');
           if (!content) { return; }
           var src = window.__mdSource || "";
+          var initialScrollY = window.__mrInitialScroll || 0;
+          var initialRestorePending = initialScrollY > 0;
           if (!window.marked) { content.textContent = src; return; }
           // Configure, then parse; fall back to plain text on any failure so
           // the pane never ends up blank.
@@ -116,6 +140,8 @@ enum MarkdownRenderer {
               try { window.hljs.highlightElement(b); } catch (e) {}
             });
           }
+          setupCodeCopy();
+          setupImageZoom();
           if (window.mermaid && diagramCount > 0) {
             renderDiagrams();
             // Diagram colors are baked into the SVG, so reset each host to
@@ -134,6 +160,9 @@ enum MarkdownRenderer {
               else if (mq.addListener) { mq.addListener(onChange); }
             }
           }
+          // Without async diagrams the layout is final right away; with
+          // diagrams, the position is restored once mermaid.run settles.
+          if (!(window.mermaid && diagramCount > 0)) { restoreInitialScroll(); }
 
           function renderDiagrams() {
             if (!window.mermaid) { return; }
@@ -153,8 +182,77 @@ enum MarkdownRenderer {
               // Async by design; on failure mermaid renders its own error
               // diagram in place, leaving the rest of the page intact.
               window.mermaid.run({ nodes: Array.prototype.slice.call(hosts) })
-                .catch(function () {});
+                .then(function () { restoreInitialScroll(); })
+                .catch(function () { restoreInitialScroll(); });
             } catch (e) {}
+          }
+
+          function restoreInitialScroll() {
+            if (!initialRestorePending) { return; }
+            initialRestorePending = false;
+            window.scrollTo(0, initialScrollY);
+          }
+
+          function setupCodeCopy() {
+            var pres = content.querySelectorAll('pre');
+            for (var i = 0; i < pres.length; i++) {
+              (function (pre) {
+                if (pre.closest('.mermaid')) { return; }
+                var btn = document.createElement('button');
+                btn.className = 'mr-copy';
+                btn.type = 'button';
+                btn.textContent = '复制';
+                btn.addEventListener('click', function (e) {
+                  e.stopPropagation();
+                  var code = pre.querySelector('code');
+                  copyPlainText(code ? code.innerText : pre.innerText, btn);
+                });
+                pre.appendChild(btn);
+              })(pres[i]);
+            }
+          }
+
+          function copyPlainText(text, btn) {
+            function done() {
+              btn.textContent = '已复制';
+              setTimeout(function () { btn.textContent = '复制'; }, 1200);
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(done, function () {
+                if (legacyCopy(text)) { done(); }
+              });
+            } else if (legacyCopy(text)) {
+              done();
+            }
+          }
+
+          function legacyCopy(text) {
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) {}
+            document.body.removeChild(ta);
+            return ok;
+          }
+
+          function setupImageZoom() {
+            var imgs = content.querySelectorAll('img');
+            for (var i = 0; i < imgs.length; i++) {
+              imgs[i].addEventListener('click', function (e) {
+                e.preventDefault();
+                var overlay = document.createElement('div');
+                overlay.className = 'mr-lightbox';
+                var big = document.createElement('img');
+                big.src = this.src;
+                overlay.appendChild(big);
+                overlay.addEventListener('click', function () { overlay.remove(); });
+                document.body.appendChild(overlay);
+              });
+            }
           }
         })();
         </script>
@@ -175,15 +273,16 @@ enum MarkdownRenderer {
         })();
         </script>
         <script>
-        // Scroll spy for the article TOC: report the heading at the top of the
-        // viewport to the native side (mrActive handler), so the left column
-        // can accent the active section like mad-for-web.
+        // Scroll spy for the article TOC + reading progress bar. The heading
+        // at the top of the viewport is reported to the native side (mrActive
+        // handler) so the left column can accent the active section.
         (function () {
-          if (!window.webkit || !window.webkit.messageHandlers ||
-              !window.webkit.messageHandlers.mrActive) { return; }
           var content = document.getElementById('content');
           if (!content) { return; }
-          var handler = window.webkit.messageHandlers.mrActive;
+          var handler = (window.webkit && window.webkit.messageHandlers)
+            ? window.webkit.messageHandlers.mrActive : null;
+          var bar = document.getElementById('mr-progress');
+          var fill = document.getElementById('mr-progress-fill');
           var last = null;
           var scheduled = false;
           function report() {
@@ -194,8 +293,17 @@ enum MarkdownRenderer {
               if (headings[i].getBoundingClientRect().top > 72) { break; }
               current = headings[i];
             }
-            var id = current ? current.id : '';
-            if (id !== last) { last = id; try { handler.postMessage(id); } catch (e) {} }
+            if (handler) {
+              var id = current ? current.id : '';
+              if (id !== last) { last = id; try { handler.postMessage(id); } catch (e) {} }
+            }
+            if (bar && fill) {
+              var doc = document.documentElement;
+              var max = doc.scrollHeight - window.innerHeight;
+              bar.style.opacity = max > 40 ? '1' : '0';
+              var p = max > 0 ? window.scrollY / max : 0;
+              fill.style.width = (Math.max(0, Math.min(1, p)) * 100) + '%';
+            }
           }
           function schedule() {
             if (scheduled) { return; }
@@ -206,6 +314,45 @@ enum MarkdownRenderer {
           window.addEventListener('scroll', schedule, { passive: true });
           window.addEventListener('resize', schedule, { passive: true });
           report();
+        })();
+        </script>
+        <script>
+        // Persist reading positions: debounced scroll reports tagged with the
+        // page key, so the native side can ignore stale pages.
+        (function () {
+          if (!window.webkit || !window.webkit.messageHandlers ||
+              !window.webkit.messageHandlers.mrScroll) { return; }
+          var handler = window.webkit.messageHandlers.mrScroll;
+          var page = window.__mrPageKey || '';
+          var timer = null;
+          function flush() {
+            timer = null;
+            try { handler.postMessage({ y: window.scrollY, page: page }); } catch (e) {}
+          }
+          window.addEventListener('scroll', function () {
+            if (timer) { clearTimeout(timer); }
+            timer = setTimeout(flush, 250);
+          }, { passive: true });
+          window.addEventListener('pagehide', function () {
+            if (timer) { clearTimeout(timer); }
+            flush();
+          });
+        })();
+        </script>
+        <script>
+        // ↑/↓ switch files even while the WebView has focus (arrows would
+        // otherwise scroll the page and never reach the app menu).
+        (function () {
+          if (!window.webkit || !window.webkit.messageHandlers ||
+              !window.webkit.messageHandlers.mrKey) { return; }
+          var handler = window.webkit.messageHandlers.mrKey;
+          window.addEventListener('keydown', function (e) {
+            if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) { return; }
+            var key = e.key;
+            if (key !== 'ArrowUp' && key !== 'ArrowDown') { return; }
+            e.preventDefault();
+            try { handler.postMessage(key === 'ArrowUp' ? -1 : 1); } catch (err) {}
+          });
         })();
         </script>
         <script>

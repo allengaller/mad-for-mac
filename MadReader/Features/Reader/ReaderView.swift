@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WebKit
 
@@ -48,6 +49,7 @@ struct ReaderView: View {
             // lives exactly as long as the coordinator itself.
             coordinator.onOutline = { items in state.outline = items }
             coordinator.onActiveHeading = { id in state.activeOutlineID = id }
+            coordinator.onMoveSelection = { delta in state.moveSelection(by: delta) }
         }
     }
 
@@ -71,12 +73,15 @@ final class ReaderCoordinator: ObservableObject {
     static let shared = ReaderCoordinator()
 
     private let navigationDelegate = ReaderNavigationDelegate()
-    private let activeHeadingProxy = ActiveHeadingProxy()
+    private let pageEvents = PageEventsProxy()
+    private let fileScheme = LocalFileSchemeHandler()
 
-    let webView: WKWebView = {
+    private(set) lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
         // No network, no data detectors — purely local rendering.
         config.suppressesIncrementalRendering = true
+        // Relative resources resolve through the app's own file scheme.
+        config.setURLSchemeHandler(fileScheme, forURLScheme: LocalFileSchemeHandler.scheme)
         let view = WKWebView(frame: .zero, configuration: config)
         // Transparent so the CSS background fills the window.
         if #available(macOS 13.0, *) {
@@ -109,6 +114,35 @@ final class ReaderCoordinator: ObservableObject {
     /// viewport (scroll spy), or nil above the first heading.
     var onActiveHeading: ((String?) -> Void)?
 
+    /// Called when the page forwards an ↑/↓ key (WebView had focus).
+    var onMoveSelection: ((Int) -> Void)?
+
+    /// Local key monitor: when the WebView is first responder it swallows the
+    /// arrow keys before they can reach the ⬆︎/⬇︎ menu commands, so ↑/↓ file
+    /// switching is intercepted here instead. Text fields are left alone.
+    private var keyMonitor: Any?
+
+    /// Page key + URL of the document currently on screen; scroll reports are
+    /// only persisted while their key still matches (quick switches).
+    private var loadedPage: (key: String, url: URL)?
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    private func installArrowKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  event.keyCode == 125 || event.keyCode == 126,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                  event.window === self.webView.window,
+                  !(event.window?.firstResponder is NSTextView)
+            else { return event }
+            self.onMoveSelection?(event.keyCode == 126 ? -1 : 1)
+            return nil
+        }
+    }
+
     /// Last issued page, replayed verbatim if the Web content process dies
     /// (WebKit recycling, memory pressure) — a dead pane recovers instead of
     /// going permanently blank.
@@ -132,9 +166,15 @@ final class ReaderCoordinator: ObservableObject {
         webView.navigationDelegate = navigationDelegate
         navigationDelegate.onLoaded = { [weak self] in self?.emitOutline() }
         navigationDelegate.onProcessTerminated = { [weak self] in self?.reloadLastPage() }
-        webView.configuration.userContentController.add(activeHeadingProxy, name: "mrActive")
-        activeHeadingProxy.onActive = { [weak self] id in self?.onActiveHeading?(id) }
+        let controller = webView.configuration.userContentController
+        controller.add(pageEvents, name: "mrActive")
+        controller.add(pageEvents, name: "mrScroll")
+        controller.add(pageEvents, name: "mrKey")
+        pageEvents.onActiveHeading = { [weak self] id in self?.onActiveHeading?(id) }
+        pageEvents.onScrollY = { [weak self] y, page in self?.saveScroll(y, pageKey: page) }
+        pageEvents.onMoveSelection = { [weak self] delta in self?.onMoveSelection?(delta) }
         installOfflineRules()
+        installArrowKeyMonitor()
         // Warm the mermaid runtime off the main thread so the first document
         // with a diagram doesn't stall on a 3.4 MB bundle read.
         DispatchQueue.global(qos: .utility).async { _ = MarkdownRenderer.mermaidRuntime }
@@ -150,8 +190,21 @@ final class ReaderCoordinator: ObservableObject {
         guard let page = lastPage,
               Date().timeIntervalSince(lastReplayAt) > 3 else { return }
         lastReplayAt = Date()
+        fileScheme.setRoot(page.baseURL)
         setMermaidRuntimeInstalled(page.needsMermaid)
-        webView.loadHTMLString(page.html, baseURL: page.baseURL)
+        webView.loadHTMLString(page.html, baseURL: Self.pageBase(for: page.baseURL))
+    }
+
+    /// The page origin for a document directory. Using the app's custom scheme
+    /// (instead of `file://`) is what allows relative images to load.
+    private static func pageBase(for directory: URL) -> URL {
+        var components = URLComponents()
+        components.scheme = LocalFileSchemeHandler.scheme
+        components.host = "local"
+        var path = directory.path
+        if !path.hasSuffix("/") { path += "/" }
+        components.path = path
+        return components.url ?? directory
     }
 
     /// Registers a load request and returns its generation token, or nil when
@@ -167,8 +220,19 @@ final class ReaderCoordinator: ObservableObject {
     func load(_ html: String, baseURL: URL, generation: Int, needsMermaid: Bool) {
         guard generation == requestGeneration else { return }
         lastPage = (html, baseURL, needsMermaid)
+        if let url = requestedURL {
+            loadedPage = (String(generation), url)
+        }
+        fileScheme.setRoot(baseURL)
         setMermaidRuntimeInstalled(needsMermaid)
-        webView.loadHTMLString(html, baseURL: baseURL)
+        webView.loadHTMLString(html, baseURL: Self.pageBase(for: baseURL))
+    }
+
+    /// Persist the reader's scroll offset, but only for the page actually on
+    /// screen — stale reports from a just-replaced document are dropped.
+    private func saveScroll(_ y: Double, pageKey: String) {
+        guard let page = loadedPage, page.key == pageKey else { return }
+        ReadingPositionStore.shared.save(y, for: page.url)
     }
 
     /// Block every network subresource a document could reference (remote
@@ -243,11 +307,19 @@ struct WebViewHost: NSViewRepresentable {
 
         // Read file on a background queue, then load HTML on main.
         let url = file.url
-        let base = url.deletingLastPathComponent()
+        // Trailing slash matters: relative resources (images, sibling .md
+        // links) must resolve against the directory, not its parent.
+        let base = URL(fileURLWithPath: url.deletingLastPathComponent().path,
+                       isDirectory: true)
+        // Position read happens on main (store is main-thread only).
+        let initialScroll = ReadingPositionStore.shared.position(for: url)
+        let pageKey = String(generation)
         DispatchQueue.global(qos: .userInitiated).async {
             let source = DocumentLoader.loadSource(at: url)
             let needsMermaid = MarkdownRenderer.needsMermaid(source)
-            let html = MarkdownRenderer.render(source: source, baseURL: base)
+            let html = MarkdownRenderer.render(source: source, baseURL: base,
+                                               initialScroll: initialScroll,
+                                               pageKey: pageKey)
             DispatchQueue.main.async {
                 coordinator.load(html, baseURL: base, generation: generation, needsMermaid: needsMermaid)
             }
@@ -255,16 +327,31 @@ struct WebViewHost: NSViewRepresentable {
     }
 }
 
-/// Forwards scroll-spy updates from the rendered page (handler `mrActive`).
-private final class ActiveHeadingProxy: NSObject, WKScriptMessageHandler {
-    /// Always invoked on the main thread; an empty body means "no heading".
-    var onActive: ((String?) -> Void)?
+/// Forwards page events from the rendered document: scroll-spy heading ids
+/// (`mrActive`) and debounced scroll offsets (`mrScroll`, for position memory).
+private final class PageEventsProxy: NSObject, WKScriptMessageHandler {
+    /// Main-thread callbacks; empty heading id means "above the first heading".
+    var onActiveHeading: ((String?) -> Void)?
+    var onScrollY: ((Double, String) -> Void)?
+    var onMoveSelection: ((Int) -> Void)?
 
     func userContentController(_ userContentController: WKUserContentController,
                                didReceive message: WKScriptMessage) {
-        guard message.name == "mrActive" else { return }
-        let raw = message.body as? String ?? ""
-        DispatchQueue.main.async { self.onActive?(raw.isEmpty ? nil : raw) }
+        switch message.name {
+        case "mrActive":
+            let id = message.body as? String ?? ""
+            DispatchQueue.main.async { self.onActiveHeading?(id.isEmpty ? nil : id) }
+        case "mrScroll":
+            guard let body = message.body as? [String: Any],
+                  let y = (body["y"] as? NSNumber)?.doubleValue,
+                  let page = body["page"] as? String else { return }
+            DispatchQueue.main.async { self.onScrollY?(y, page) }
+        case "mrKey":
+            guard let delta = message.body as? Int else { return }
+            DispatchQueue.main.async { self.onMoveSelection?(delta) }
+        default:
+            return
+        }
     }
 }
 
@@ -303,10 +390,16 @@ private final class ReaderNavigationDelegate: NSObject, WKNavigationDelegate {
         case "http", "https", "mailto":
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
+        case LocalFileSchemeHandler.scheme:
+            // Relative resources are subresource loads, not link clicks; a
+            // linkActivated here is a document link — open it in-app.
+            let fileURL = URL(fileURLWithPath: url.path)
+            if FileNode.isMarkdownPath(fileURL) {
+                AppState.shared.openFile(fileURL)
+            }
+            decisionHandler(.cancel)
         case "file" where FileNode.isMarkdownPath(url):
-            let file = url
-            AppState.shared.open(file.deletingLastPathComponent())
-            AppState.shared.selectExplicitly(FileNode(url: file))
+            AppState.shared.openFile(url)
             decisionHandler(.cancel)
         default:
             decisionHandler(.cancel)

@@ -6,14 +6,13 @@ struct MadReaderApp: App {
     @StateObject private var state = AppState.shared
 
     var body: some Scene {
-        // `handlesExternalEvents(matching: ["*"])` makes macOS route external
-        // open events (Dock/Finder "open with", `onOpenURL`) into the EXISTING
-        // window instead of spawning a new one → fixes the multi-window bug.
-        WindowGroup {
+        // Single-window app by design: `Window` guarantees exactly one scene,
+        // so external open events can never spawn duplicates that would fight
+        // over the shared WKWebView.
+        Window("MadReader", id: "main") {
             ContentView()
                 .environmentObject(state)
                 .frame(minWidth: 860, minHeight: 460)
-                .handlesExternalEvents(preferring: ["main"], allowing: ["main"])
                 .onOpenURL { url in handleOpen(url) }
         }
         .windowStyle(.titleBar)
@@ -37,8 +36,24 @@ struct MadReaderApp: App {
                     }
                 }
             }
+            Menu("最近文件") {
+                if state.recentFiles.isEmpty {
+                    Text("无").foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.recentFiles, id: \.self) { url in
+                        Button(url.lastPathComponent) { state.openFile(url) }
+                    }
+                }
+            }
         }
         CommandGroup(after: .textEditing) {
+            Button("后退") { state.goBack() }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!state.canGoBack)
+            Button("前进") { state.goForward() }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!state.canGoForward)
+            Divider()
             Button("查找…") {
                 if state.selectedFile != nil { state.isFindVisible = true }
             }
@@ -70,9 +85,9 @@ struct MadReaderApp: App {
         if isDir.boolValue {
             state.open(url)
         } else if FileNode.kind(of: url) == .markdown {
-            // A single .md: open its folder and select the file.
-            state.open(url.deletingLastPathComponent())
-            state.selectExplicitly(FileNode(url: url))
+            // A single .md: open its folder and select the file (records
+            // history + recents through the shared navigation entry point).
+            state.openFile(url)
         }
         bringToFront()
     }

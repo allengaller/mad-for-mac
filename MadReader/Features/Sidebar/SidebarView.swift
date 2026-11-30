@@ -6,7 +6,12 @@ struct SidebarView: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        List(selection: $state.selectedFile) {
+        // Selection goes through AppState.select so history and recents are
+        // recorded; a plain $selectedFile binding would bypass both.
+        List(selection: Binding<FileNode?>(
+            get: { state.selectedFile },
+            set: { if let node = $0 { state.select(node) } }
+        )) {
             if let root = state.rootNode {
                 NodeRow(node: root, isRoot: true, depth: 0)
             } else {

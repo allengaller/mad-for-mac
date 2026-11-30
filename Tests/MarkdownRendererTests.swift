@@ -26,11 +26,23 @@ func runMarkdownRendererTests(_ t: TestRunner) {
 
     t.begin("MarkdownRenderer.render（页面模板契约）")
     // These strings are the JS-bridge contract with the native side and the
-    // find/outline/mermaid wiring; losing one silently breaks a feature.
+    // find/outline/mermaid/reading-aid wiring; losing one silently breaks a
+    // feature.
     let page = MarkdownRenderer.render(source: "", baseURL: nil)
     for hook in ["window.__mrFind", "window.__mrFindStep", "window.__mrClear",
                  "window.__mrOutline", "mark.mr-find", "renderDiagrams",
-                 "mermaid.initialize", "marked.setOptions"] {
+                 "mermaid.initialize", "marked.setOptions", "mr-progress-fill",
+                 "setupCodeCopy", ".mr-lightbox", "messageHandlers.mrScroll",
+                 "messageHandlers.mrKey"] {
         t.check(page.contains(hook), "模板钩子存在：\(hook)")
     }
+
+    t.begin("MarkdownRenderer.render（阅读状态注入）")
+    let restored = MarkdownRenderer.render(source: "x", baseURL: nil,
+                                           initialScroll: 321, pageKey: "42")
+    t.check(restored.contains("window.__mrInitialScroll = 321.0"), "初始滚动位置注入")
+    t.check(restored.contains("window.__mrPageKey = \"42\""), "页面令牌注入")
+    let clamped = MarkdownRenderer.render(source: "x", baseURL: nil,
+                                          initialScroll: -3, pageKey: "")
+    t.check(clamped.contains("window.__mrInitialScroll = 0.0"), "负值钳制为 0")
 }

@@ -42,6 +42,8 @@ SWIFTSRC := $(shell find $(SRC) -name '*.swift')
 TESTSRCS := $(SRC)/Models/FileNode.swift \
             $(SRC)/Models/FileTreeLoader.swift \
             $(SRC)/Models/TreeNavigation.swift \
+            $(SRC)/Models/ReadingPositionStore.swift \
+            $(SRC)/Models/RecentFilesStore.swift \
             $(SRC)/Models/DocumentLoader.swift \
             $(SRC)/Models/BookmarkStore.swift \
             $(SRC)/Features/Reader/MarkdownRenderer.swift

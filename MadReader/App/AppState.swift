@@ -18,8 +18,16 @@ final class AppState: ObservableObject {
     /// Used for ↑/↓ keyboard navigation.
     @Published private(set) var flatNodes: [FileNode] = []
 
-    /// The currently selected markdown file, if any.
-    @Published var selectedFile: FileNode?
+    /// The currently selected markdown file, if any. Recording the recent
+    /// file happens here so every entry point (sidebar, keyboard, links,
+    /// history) stays consistent without extra bookkeeping.
+    @Published var selectedFile: FileNode? {
+        didSet {
+            guard let url = selectedFile?.url else { return }
+            RecentFilesStore.shared.recordOpen(url)
+            recentFiles = RecentFilesStore.shared.recentURLs()
+        }
+    }
 
     /// Folders currently expanded in the sidebar (by URL).
     @Published var expandedURLs: Set<URL> = []
@@ -29,6 +37,9 @@ final class AppState: ObservableObject {
 
     /// Most-recent folders for the welcome screen / menu.
     @Published var recentFolders: [URL] = []
+
+    /// Most-recent documents for the welcome screen / menu.
+    @Published var recentFiles: [URL] = []
 
     /// Bumped when the open document should be re-read (⌘R, or the file was
     /// touched on disk). `ReaderView` passes it into the WebView load key.
@@ -50,6 +61,18 @@ final class AppState: ObservableObject {
     /// by the rendered page); nil above the first heading.
     @Published var activeOutlineID: String?
 
+    /// Back/forward history as (folder, file) pairs. `isTimeTraveling`
+    /// suppresses recording while a history entry is re-applied.
+    private struct NavLocation: Equatable {
+        let folder: URL
+        let file: FileNode?
+    }
+    private var backStack: [NavLocation] = []
+    private var forwardStack: [NavLocation] = []
+    private var isTimeTraveling = false
+    @Published private(set) var canGoBack = false
+    @Published private(set) var canGoForward = false
+
     /// Set true right after opening a root so the first load auto-selects a file.
     private var pendingAutoSelect = false
 
@@ -67,6 +90,7 @@ final class AppState: ObservableObject {
 
     private init() {
         recentFolders = Self.existingRecentFolders()
+        recentFiles = RecentFilesStore.shared.recentURLs()
         let store = BookmarkStore.shared
         if let data = store.lastFolderData(),
            let url = store.resolve(data),
@@ -102,6 +126,7 @@ final class AppState: ObservableObject {
     /// Re-opening the current folder is a no-op (the tree is already live).
     func open(_ url: URL) {
         guard url != rootFolder else { return }
+        recordHistoryBeforeNavigation()
         BookmarkStore.shared.recordOpen(url)
         recentFolders = Self.existingRecentFolders()
         beginScopeAccess(to: url)
@@ -182,13 +207,82 @@ final class AppState: ObservableObject {
         rebuildFlat()
     }
 
-    /// Select a file that was named explicitly by an open event (a dropped or
-    /// double-clicked .md, an in-document link). Suppresses the pending
-    /// auto-select so the explicit target is not overwritten by the first
-    /// markdown file of the folder once its children finish loading.
-    func selectExplicitly(_ node: FileNode) {
-        pendingAutoSelect = false
+    /// Select a file from the sidebar or keyboard; records history + recents.
+    func select(_ node: FileNode) {
+        guard node.url != selectedFile?.url else { return }
+        recordHistoryBeforeNavigation()
         selectedFile = node
+    }
+
+    /// Open (or jump to) a markdown file, possibly in another folder —
+    /// in-document links, dropped files, external opens, recent files.
+    func openFile(_ url: URL) {
+        guard FileNode.kind(of: url) == .markdown else { return }
+        navigate(toFolder: url.deletingLastPathComponent(),
+                 file: FileNode(url: url))
+    }
+
+    /// Navigate to `file` inside `folder`, recording one history entry.
+    /// Auto-select is suppressed so the explicit target always wins.
+    func navigate(toFolder folder: URL, file: FileNode) {
+        guard folder != rootFolder || file.url != selectedFile?.url else { return }
+        recordHistoryBeforeNavigation()
+        if folder != rootFolder {
+            BookmarkStore.shared.recordOpen(folder)
+            recentFolders = Self.existingRecentFolders()
+            beginScopeAccess(to: folder)
+            rootFolder = folder
+            openRoot(folder)
+        }
+        pendingAutoSelect = false
+        selectedFile = file
+    }
+
+    // MARK: - Back / forward history
+
+    func goBack() {
+        guard let target = backStack.popLast() else { return }
+        if let current = currentLocation { forwardStack.append(current) }
+        restoreLocation(target)
+        updateHistoryFlags()
+    }
+
+    func goForward() {
+        guard let target = forwardStack.popLast() else { return }
+        if let current = currentLocation { backStack.append(current) }
+        restoreLocation(target)
+        updateHistoryFlags()
+    }
+
+    private var currentLocation: NavLocation? {
+        rootFolder.map { NavLocation(folder: $0, file: selectedFile) }
+    }
+
+    private func recordHistoryBeforeNavigation() {
+        guard !isTimeTraveling, let current = currentLocation else { return }
+        if backStack.last != current {
+            backStack.append(current)
+            if backStack.count > 50 { backStack.removeFirst() }
+        }
+        forwardStack.removeAll()
+        updateHistoryFlags()
+    }
+
+    private func restoreLocation(_ loc: NavLocation) {
+        isTimeTraveling = true
+        defer { isTimeTraveling = false }
+        if loc.folder != rootFolder {
+            beginScopeAccess(to: loc.folder)
+            rootFolder = loc.folder
+            openRoot(loc.folder)
+        }
+        pendingAutoSelect = false
+        selectedFile = loc.file
+    }
+
+    private func updateHistoryFlags() {
+        canGoBack = !backStack.isEmpty
+        canGoForward = !forwardStack.isEmpty
     }
 
     /// Background-load children, then refresh ordering on the main thread.
@@ -232,7 +326,9 @@ final class AppState: ObservableObject {
     }
 
     private func selectFirstMarkdown() {
-        selectedFile = flatNodes.first { $0.kind == .markdown }
+        if let node = TreeNavigation.preferredEntry(in: flatNodes) {
+            selectedFile = node
+        }
     }
 
     /// Move selection by `delta` among visible markdown files.
@@ -241,6 +337,6 @@ final class AppState: ObservableObject {
         guard let idx = TreeNavigation.advance(
             index: selectedFile.flatMap { md.firstIndex(of: $0) },
             count: md.count, delta: delta) else { return }
-        selectedFile = md[idx]
+        select(md[idx])
     }
 }

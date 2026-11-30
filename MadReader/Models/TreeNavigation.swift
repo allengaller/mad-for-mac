@@ -29,4 +29,16 @@ enum TreeNavigation {
         let current = index ?? -1
         return min(max(current + delta, 0), count - 1)
     }
+
+    /// Entry document to auto-select after opening a folder: README first,
+    /// then index, then whatever markdown comes first (folders skipped).
+    static func preferredEntry(in nodes: [FileNode]) -> FileNode? {
+        let markdown = nodes.filter { $0.kind == .markdown }
+        func base(_ node: FileNode) -> String {
+            node.url.deletingPathExtension().lastPathComponent.lowercased()
+        }
+        return markdown.first { base($0) == "readme" }
+            ?? markdown.first { base($0) == "index" }
+            ?? markdown.first
+    }
 }

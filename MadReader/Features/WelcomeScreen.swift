@@ -40,6 +40,10 @@ struct WelcomeScreen: View {
                 recentList
             }
 
+            if !state.recentFiles.isEmpty {
+                recentFilesList
+            }
+
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -80,6 +84,28 @@ struct WelcomeScreen: View {
         .padding(.top, 10)
     }
 
+    /// Recently opened documents, shown under the folder pills.
+    private var recentFilesList: some View {
+        VStack(spacing: 8) {
+            Text("最近文件")
+                .font(.headline)
+                .foregroundStyle(.secondary)
+            ForEach(state.recentFiles.prefix(5), id: \.self) { url in
+                Button {
+                    state.openFile(url)
+                } label: {
+                    Label(url.lastPathComponent, systemImage: "doc.text")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.quaternary, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(url.path)
+            }
+        }
+        .padding(.top, 10)
+    }
+
     private func openFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -102,8 +128,7 @@ struct WelcomeScreen: View {
                 DispatchQueue.main.async {
                     if isDir.boolValue { state.open(url) }
                     else if FileNode.kind(of: url) == .markdown {
-                        state.open(url.deletingLastPathComponent())
-                        state.selectExplicitly(FileNode(url: url))
+                        state.openFile(url)
                     }
                 }
             }

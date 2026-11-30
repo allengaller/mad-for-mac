@@ -30,4 +30,19 @@ func runTreeNavigationTests(_ t: TestRunner) {
     t.equal(TreeNavigation.advance(index: 4, count: 5, delta: 1), 4, "末尾 +1 钳制")
     t.equal(TreeNavigation.advance(index: 0, count: 5, delta: -1), 0, "开头 -1 钳制")
     t.equal(TreeNavigation.advance(index: nil, count: 0, delta: 1), nil, "空列表返回 nil")
+
+    t.begin("TreeNavigation.preferredEntry")
+    let readme = node("/r/README.md", .markdown)
+    let index = node("/r/index.md", .markdown)
+    let guide = node("/r/guide.md", .markdown)
+    let docs = node("/r/docs", .folder)
+    t.equal(TreeNavigation.preferredEntry(in: [guide, docs, readme, index])?.name,
+            "README.md", "README 优先于 index 与其他文档")
+    t.equal(TreeNavigation.preferredEntry(in: [guide, docs, index])?.name,
+            "index.md", "无 README 时优先 index")
+    t.equal(TreeNavigation.preferredEntry(in: [guide, docs])?.name,
+            "guide.md", "都无时取第一个 markdown")
+    t.equal(TreeNavigation.preferredEntry(in: [node("/r/README.markdown", .markdown)])?.name,
+            "README.markdown", "任意 markdown 扩展名的 README 均命中")
+    t.equal(TreeNavigation.preferredEntry(in: [docs]), nil, "没有文档时返回 nil")
 }
