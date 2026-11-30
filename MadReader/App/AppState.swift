@@ -39,7 +39,7 @@ final class AppState: ObservableObject {
 
     /// Visibility of the find bar and the outline inspector.
     @Published var isFindVisible = false
-    @Published var isOutlineVisible = false
+    @Published var isOutlineVisible = true
 
     /// Set true right after opening a root so the first load auto-selects a file.
     private var pendingAutoSelect = false
@@ -57,13 +57,25 @@ final class AppState: ObservableObject {
     private var accessedURL: URL?
 
     private init() {
+        recentFolders = Self.existingRecentFolders()
         let store = BookmarkStore.shared
-        recentFolders = store.recentDatas().compactMap { store.resolve($0) }
-        if let data = store.lastFolderData(), let url = store.resolve(data) {
+        if let data = store.lastFolderData(),
+           let url = store.resolve(data),
+           FileManager.default.fileExists(atPath: url.path) {
             beginScopeAccess(to: url)
             rootFolder = url
             openRoot(url)
         }
+    }
+
+    /// Resolve recents and drop entries that no longer exist on disk (deleted
+    /// folders, unmounted volumes) — never offer dead targets on the welcome
+    /// screen, and never launch-restore into an empty tree.
+    private static func existingRecentFolders() -> [URL] {
+        let store = BookmarkStore.shared
+        return store.recentDatas()
+            .compactMap { store.resolve($0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// Hold security-scoped access for the whole session the folder is open.
@@ -82,8 +94,7 @@ final class AppState: ObservableObject {
     func open(_ url: URL) {
         guard url != rootFolder else { return }
         BookmarkStore.shared.recordOpen(url)
-        recentFolders = BookmarkStore.shared.recentDatas()
-            .compactMap { BookmarkStore.shared.resolve($0) }
+        recentFolders = Self.existingRecentFolders()
         beginScopeAccess(to: url)
         rootFolder = url
         openRoot(url)

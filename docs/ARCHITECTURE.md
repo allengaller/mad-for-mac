@@ -1,0 +1,486 @@
+# MadReader 架构解析
+
+> 以图为主：模块分层、领域模型、核心流程时序、并发模型、沙盒状态机与构建管线。
+> 源码：`MadReader/`（Swift 5 / SwiftUI + WebKit，约 1.7k 行）。最后更新：2026-11-30。
+
+## 目录
+
+1. [设计目标与约束](#1-设计目标与约束)
+2. [系统上下文](#2-系统上下文)
+3. [分层架构](#3-分层架构)
+4. [模块职责](#4-模块职责)
+5. [领域模型](#5-领域模型)
+6. [流程一：启动恢复与打开目录](#6-流程一启动恢复与打开目录)
+7. [流程二：文件树懒加载](#7-流程二文件树懒加载)
+8. [流程三：渲染管线](#8-流程三渲染管线)
+9. [流程四：FSEvents 自动刷新](#9-流程四fsevents-自动刷新)
+10. [流程五：查找 / 大纲 / 缩放（JS Bridge）](#10-流程五查找--大纲--缩放js-bridge)
+11. [并发模型与不变量](#11-并发模型与不变量)
+12. [沙盒与持久化](#12-沙盒与持久化)
+13. [构建与发布管线](#13-构建与发布管线)
+14. [工程保障](#14-工程保障)
+15. [修改指南](#15-修改指南)
+
+---
+
+## 1. 设计目标与约束
+
+| 目标 | 实现方式 | 边界 / 代价 |
+|---|---|---|
+| 打开即读，无索引 | 懒加载文件树，只枚举展开的目录 | 首次展开有后台磁盘 IO |
+| 离线、零依赖 | JS/CSS 全部随包，WebView 不联网 | 包体 ~3.9MB（主要是 mermaid 3.4MB） |
+| 渲染秒开 | WebView 进程级复用；HTML 模板只组装一次；mermaid 按需注入 | 单 WebView 串行装载，靠 generation token 防串台 |
+| 大目录不卡 | 后台枚举 + 预取 `isDirectory`，过滤噪音目录 | 磁盘变更刷新会重枚举已加载目录 |
+| 双发行形态 | 同一二进制，沙盒与否由签名 entitlements 决定 | App Store 版首次需重选目录（书签迁移限制） |
+| 键盘优先 | 菜单命令直接驱动 `AppState` | — |
+
+---
+
+## 2. 系统上下文
+
+```mermaid
+flowchart LR
+    User([用户]) -->|⌘O / 拖放 / Dock 打开| App[MadReader.app]
+    FS[(本地 Markdown 目录)] -->|FSEvents 变更事件| App
+    App -->|最近打开 / 文档树| User
+    App -->|外链 http / https / mailto| Browser[默认浏览器]
+    App -->|bookmark / recents| Defaults[(UserDefaults<br/>沙盒内存于容器)]
+    App -.->|可选| ASC[App Store 分发]
+```
+
+应用完全离线：不发起任何网络请求，外部链接一律交给默认浏览器。
+
+---
+
+## 3. 分层架构
+
+```mermaid
+flowchart TB
+    subgraph P["表现层 · SwiftUI"]
+        Welcome[WelcomeScreen<br/>空状态 / 拖放 / 最近打开]
+        Sidebar[SidebarView / NodeRow<br/>文件树]
+        Reader[ReaderView + FindBar<br/>阅读区与查找 HUD]
+        Outline[OutlinePanel<br/>标题大纲 inspector]
+    end
+    subgraph S["状态层 · MainActor"]
+        AppState[AppState<br/>唯一数据源单例]
+        Coord[ReaderCoordinator<br/>WKWebView 宿主单例]
+    end
+    subgraph V["服务层 · Foundation"]
+        Loader[FileTreeLoader<br/>后台目录枚举]
+        Watcher[FolderWatcher<br/>FSEvents 去抖]
+        Store[BookmarkStore<br/>security-scoped 书签]
+        DocLoader[DocumentLoader<br/>编码识别读取]
+        Renderer[MarkdownRenderer<br/>HTML 模板组装]
+    end
+    subgraph W["Web 内容世界 · WKWebView（离线）"]
+        Marked[marked.js]
+        HLJS[highlight.js]
+        Mermaid[mermaid.js 按需]
+        PageJS[模板内 JS<br/>大纲 / 查找 / 主题重绘]
+    end
+    P -->|@Published 观察| S
+    S --> V
+    Coord -->|loadHTMLString| W
+    AppState -.->|outline 回传| Outline
+```
+
+关键取舍：**状态收敛在单个 `AppState` 单例**（遵循 SwiftUI 单窗口模型），视图全部是它的投影；渲染的"第二真相"（DOM）由 `ReaderCoordinator` 统一持有，避免视图重建导致 WebView 重载。
+
+---
+
+## 4. 模块职责
+
+| 文件 | 职责 | 关键点 |
+|---|---|---|
+| `App/MadReaderApp.swift` | `@main`、菜单命令、外部打开事件路由 | `handlesExternalEvents` 把 Dock/Finder 打开事件收敛到同一窗口；`onOpenURL` 区分目录与 `.md` |
+| `App/AppState.swift` | 当前目录、选中文件、展开集合、扁平列表、大纲、刷新令牌 | 所有变更在主线程；`rootFolder` 只经 `open(_:)` 写入；`loadingURLs` 去重并发载入；FSEvents 回调只重读"被改动到的当前文件" |
+| `App/ContentView.swift` | 根布局：欢迎页 ↔ 侧栏 + 阅读区 + inspector | inspector 提升到 scene 层以取得与侧栏对称的圆角浮层样式 |
+| `Models/FileNode.swift` | 树节点（URL 即身份） | `ObservableObject`，`children` 异步填充自动触发 UI 刷新；类型判定仅看扩展名 |
+| `Models/FileTreeLoader.swift` | 单层目录枚举、过滤、排序 | 预取 `isDirectoryKey` 避免逐项 `stat`；文件夹优先 + 大小写不敏感排序；跳过 `.git`、`node_modules`、隐藏目录等 |
+| `Models/FolderWatcher.swift` | FSEvents 递归监听 + 0.5s 去抖 | C 回调经 `Unmanaged` 圈主线程；事件批量合并后一次回调 |
+| `Models/BookmarkStore.swift` | 最后目录 / 最近目录持久化 | security-scoped bookmark；首次启动从旧路径键迁移；失效条目自动丢弃 |
+| `Models/DocumentLoader.swift` | 读文件 + 编码识别 | UTF-16(BOM) → UTF-8 → GB18030 → Latin-1 兜底；`mappedIfSafe` 读大文件 |
+| `Features/Sidebar/SidebarView.swift` | 递归树行 | 展开状态本地 `@State` 种子化自全局集合，规避 DisclosureGroup 与 `@Published` 的重入环 |
+| `Features/Reader/ReaderView.swift` | 阅读区、查找条、导航策略、缩放 | WebView 单例；`updateNSView` 对同 (url, refresh) 去重；generation token 丢弃乱序装载；外链交浏览器、`.md` 链接应用内跳转；Web 内容进程崩溃后重放最后一页 |
+| `Features/Reader/MarkdownRenderer.swift` | 组装完整 HTML + 页面内 JS | 模板一次组装；Markdown 以 JSON payload 注入（转义 `</`、U+2028/2029）；mermaid 是文档级按需注入的 user script |
+| `Features/Outline/OutlineView.swift` | 大纲面板 | 点击经 `evaluateJavaScript` 调 `scrollIntoView` |
+| `Features/WelcomeScreen.swift` | 空状态 + 品牌 mark | `MadLogo` 同时是 Dock 图标兜底（无 `actool` 时） |
+
+---
+
+## 5. 领域模型
+
+```mermaid
+classDiagram
+    direction LR
+    class AppState {
+        +shared: AppState
+        +rootFolder: URL?
+        +rootNode: FileNode?
+        +selectedFile: FileNode?
+        +flatNodes: [FileNode]
+        +expandedURLs: Set~URL~
+        +recentFolders: [URL]
+        +refreshToken: Int
+        +outline: [OutlineItem]
+        +open(url: URL)
+        +toggle(node: FileNode)
+        +refresh()
+        +moveSelection(by: Int)
+    }
+    class FileNode {
+        +url: URL
+        +name: String
+        +kind: Kind
+        +children: [FileNode]?
+        +isLoaded: Bool
+        +isFolder: Bool
+    }
+    class FileTreeLoader {
+        +loadChildren(of: URL) [FileNode]
+        +shouldSkip(name: String) Bool
+    }
+    class FolderWatcher {
+        +start(url: URL)
+        +stop()
+    }
+    class BookmarkStore {
+        +shared: BookmarkStore
+        +recordOpen(url: URL)
+        +lastFolderData() Data?
+        +recentDatas() [Data]
+        +resolve(data: Data) URL?
+    }
+    class ReaderCoordinator {
+        +shared: ReaderCoordinator
+        +webView: WKWebView
+        +onOutline: OutlineHandler
+        +pageZoom: CGFloat
+        +requestLoadIfNeeded(url: URL, refresh: Int) Int?
+        +load(html: String, baseURL: URL, generation: Int, needsMermaid: Bool)
+        +zoomIn()
+        +zoomOut()
+        +resetZoom()
+    }
+    class MarkdownRenderer {
+        +render(source: String, baseURL: URL?) String
+        +needsMermaid(source: String) Bool
+        +mermaidRuntime: String?
+    }
+    class DocumentLoader {
+        +loadSource(at: URL) String
+        +decode(data: Data) String
+    }
+    class OutlineItem {
+        +level: Int
+        +text: String
+        +id: String
+    }
+
+    AppState o-- FileNode : rootNode
+    AppState --> FileTreeLoader : 枚举
+    AppState --> FolderWatcher : 监听
+    AppState --> BookmarkStore : 持久化
+    AppState --> OutlineItem : outline
+    ReaderCoordinator --> MarkdownRenderer : 组装
+    ReaderCoordinator ..> DocumentLoader
+    FileTreeLoader ..> FileNode : 创建
+```
+
+`FileNode` 的相等 / 哈希只基于 `url`——树刷新后节点对象可以替换，SwiftUI 行按 URL 保持身份，选中与展开不会丢。
+
+---
+
+## 6. 流程一：启动恢复与打开目录
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as macOS / 用户
+    participant App as MadReaderApp
+    participant S as AppState
+    participant B as BookmarkStore
+    participant T as FileTreeLoader
+    participant R as ReaderCoordinator
+    participant W as WKWebView
+
+    M->>App: 启动 / ⌘O / 拖放 / 外部打开
+    App->>S: AppState.shared（单例 init）
+    S->>B: lastFolderData() + recentDatas()
+    B-->>S: security-scoped bookmark Data
+    alt 目录可解析且存在
+        S->>S: startAccessingSecurityScopedResource()
+        S->>S: openRoot(url) → pendingAutoSelect = true
+        S->>T: loadChildren(root)（后台）
+        T-->>S: 子节点（主线程合并）
+        S->>S: rebuildFlat() → 自动选中首个 .md
+        S->>R: selectedFile 变化
+        R->>R: requestLoadIfNeeded → generation += 1
+        R->>W: loadHTMLString(后台渲染好的 HTML)
+        W-->>R: didFinish
+        R->>S: onOutline(标题列表)
+    else 书签失效 / 目录被删除
+        S->>S: 显示欢迎页（最近列表自动过滤失效项）
+    end
+```
+
+要点：
+
+- 启动恢复走 `init` 直接赋值 + `openRoot`，**不经过** `open(_:)` 的 `didSet` 语义（历史上 init 期间 didSet 被跳过导致恢复失效）。
+- `open(_:)` 是唯一的"用户主动打开"入口：写书签 → 更新最近列表 → 持有安全作用域 → 应用到树。
+- 自动选中只在根目录**首次装载完成后**发生（`pendingAutoSelect`），消除了"选中了但子节点不存在"的竞态。
+
+---
+
+## 7. 流程二：文件树懒加载
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 用户
+    participant Row as NodeRow（DisclosureGroup）
+    participant S as AppState
+    participant T as FileTreeLoader（后台）
+    U->>Row: 展开文件夹
+    Row->>S: expandedURLs.insert(url)
+    Row->>S: loadChildren(node)
+    S->>S: guard 未加载 且 不在 loadingURLs
+    S->>T: async userInitiated 枚举单层
+    T->>T: 过滤（.git / node_modules / 隐藏）<br/>预取 isDirectory，文件夹优先排序
+    T-->>S: main.async 子节点列表
+    S->>S: loadingURLs.remove
+    alt 加载期间根目录被替换为同 URL 的新节点
+        S->>S: 把结果投递给当前 rootNode
+    end
+    S->>S: 若仍展开 → rebuildFlat()
+    S-->>Row: children 填充（@Published 触发重绘）
+```
+
+去重与竞态设计：
+
+| 机制 | 解决的问题 |
+|---|---|
+| `loadingURLs` | 展开动作、行 `onAppear`、`onChange` 三处触发同一目录时只枚举一次 |
+| `guard force \|\| !isLoaded` | ⌘R / FSEvents 之外不重复加载已缓存目录 |
+| 同 URL 根节点替换投递 | 重开同一目录瞬间旧请求返回，不会写进孤儿节点 |
+| 折叠期间返回 | 只缓存 children 不重建扁平列表，下次展开直接呈现 |
+
+> 排序规则：文件夹在前、文件在后，各自按名称大小写不敏感升序。非 Markdown 文件在枚举层就被过滤，树里不存在"其他文件"。
+
+---
+
+## 8. 流程三：渲染管线
+
+### 8.1 装载与竞态控制
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as WebViewHost.updateNSView
+    participant C as ReaderCoordinator
+    participant Q as 后台队列 userInitiated
+    participant W as WKWebView
+    V->>C: requestLoadIfNeeded(A, refresh) → gen=7
+    Note over C: 同一 (url, refresh) 重复调用返回 nil<br/>避免 SwiftUI 每次重绘都重载页面
+    V->>Q: async 读取 A + 组装 HTML
+    V->>C: 用户快速切换到 B → gen=8
+    Q-->>C: A 完成（gen=7）
+    C->>C: gen ≠ 8 → 丢弃
+    V->>Q: async 读取 B
+    Q-->>C: B 完成（gen=8）
+    C->>W: setMermaidRuntimeInstalled(needsMermaid)<br/>loadHTMLString(B)
+    W-->>C: didFinish → evaluateJavaScript 取大纲
+```
+
+三层防串台：**requestedURL/refresh 去重**（同文档不重载）→ **generation token**（乱序完成丢弃）→ **WKWebView 单例**（视图重建不重载）。另外 `webViewWebContentProcessDidTerminate` 会重放最后一次装载的 HTML/参数（3 秒节流，防止确定性崩溃的页面死循环），WebKit 内容进程被系统回收后阅读区自动恢复。
+
+### 8.2 HTML 模板组装（进程内一次）
+
+```mermaid
+flowchart LR
+    subgraph Bundle["App Bundle Resources"]
+        Marked[marked.min.js]
+        HLJS[highlight.min.js]
+        Page[page.css]
+        HLL[highlight-light.css]
+        HLD[highlight-dark.css]
+        MM[mermaid.min.js]
+    end
+    Marked --> T[HTML 模板<br/>静态部分一次性拼装]
+    HLJS --> T
+    Page --> T
+    HLL --> T
+    HLD --> T
+    T -->|render source| HTML[完整 HTML<br/>+ __mdSource JSON payload]
+    MM -.->|needsMermaid=true 时<br/>WKUserScript atDocumentStart| W[WKWebView]
+    HTML --> W
+```
+
+### 8.3 页面内执行顺序
+
+```mermaid
+flowchart TB
+    A[loadHTMLString] --> B[解析标记]
+    B --> C[marked.parse]
+    C --> D{window.mermaid?}
+    D -- 注入且含图块 --> E[把 mermaid 代码块替换为 .mermaid 宿主<br/>data-src 保留源码]
+    E --> F[mermaid.initialize + run]
+    C --> G[hljs 高亮剩余代码块]
+    F --> H[系统明暗切换 →<br/>从 data-src 复原并重绘]
+    B --> I[采集 h1–h4 → __mrOutline]
+    I --> J[原生 evaluateJavaScript 拉取]
+```
+
+安全与兜底：
+
+- Markdown 以 **JSON 字符串字面量**注入，`</` 转义为 `<\/`、U+2028/2029 转义，杜绝 payload 逃逸出 `<script>`，且解码后字节级还原原文。
+- `marked` 抛错 → 页面回退为纯文本显示，永不留白。
+- mermaid 单个图语法错误 → 由 mermaid 渲染错误图占位，不影响其余内容。
+- mermaid 未注入（资源缺失）→ 图块保持为普通代码块，优雅降级。
+- 每次导航安装 user script 都会执行它，所以**普通文档绝不携带 3.4MB mermaid**：`needsMermaid` 用正则识别 fenced block（支持 `>` 引用与缩进），只有需要时安装。
+
+---
+
+## 9. 流程四：FSEvents 自动刷新
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant E as FSEvents 回调（专用串行队列）
+    participant W as FolderWatcher（MainActor）
+    participant S as AppState
+    participant T as FileTreeLoader（后台）
+    participant R as ReaderCoordinator
+    E->>W: 原始路径批次（async 圈主线程）
+    W->>W: 过滤 .DS_Store，合并 pending，重置 0.5s 去抖
+    W->>S: onQuiesce(batch)（安静 0.5s 后一次）
+    S->>T: force 重枚举所有已加载目录
+    T-->>S: 新节点（主线程合并）
+    S->>S: rebuildFlat()（展开与选中保持）
+    alt batch 命中当前选中文件
+        S->>R: refreshToken += 1 → 重读当前文档
+    else 与当前文件无关
+        Note over S: 只刷新树，不重置阅读滚动
+    end
+```
+
+`git checkout` / 编辑器保存会瞬间产生成百上千事件，去抖把整批合并成一次刷新；"只在命中当前文件时重读"避免了无关写入打断阅读位置。
+
+---
+
+## 10. 流程五：查找 / 大纲 / 缩放（JS Bridge）
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant F as FindBar（SwiftUI）
+    participant R as ReaderCoordinator
+    participant D as 页面 DOM
+    F->>F: 输入 150ms 去抖
+    F->>R: evaluateJavaScript __mrFind(query)
+    R->>D: TreeWalker 遍历文本节点<br/>跳过 .mermaid 内部
+    D-->>R: 包裹 mark.mr-find，返回 {count,index}
+    R-->>F: n/N 计数
+    F->>R: __mrFindStep(±1) / Enter
+    D-->>F: 循环步进 + scrollIntoView
+    F->>R: 关闭 / Esc → __mrClear
+    Note over D: 查找只操作文本节点，不重解析 DOM——mermaid SVG 不受影响
+```
+
+- **大纲**：页面加载后 JS 收集 h1–h4（赋 id），`ReaderCoordinator.emitOutline()` 拉取 JSON → `AppState.outline` → inspector 列表；点击通过 `scrollIntoView` 定位。
+- **缩放**：⌘+ / ⌘- / ⌘0 调 `WKWebView.pageZoom`（0.7–2.5，一步 0.1），状态挂在 WebView 上，切文档不丢。
+
+---
+
+## 11. 并发模型与不变量
+
+```mermaid
+flowchart TB
+    subgraph MAIN["主线程 · MainActor"]
+        UI[SwiftUI 渲染]
+        AS[AppState 全部 @Published 变更]
+        RC[ReaderCoordinator 装载 / 缩放]
+        FW[FolderWatcher 去抖回调]
+    end
+    subgraph BG["后台 GCD 队列"]
+        TI[FileTreeLoader 枚举<br/>userInitiated]
+        RD[DocumentLoader 读取 + HTML 组装<br/>userInitiated]
+        MM[mermaid runtime 预热<br/>utility]
+    end
+    subgraph FSQ["FSEvents 串行队列"]
+        ES[事件收集]
+    end
+    ES -->|DispatchQueue.main.async| FW
+    TI -->|main.async 合并| AS
+    RD -->|main.async loadHTMLString| RC
+```
+
+必须维持的不变量：
+
+1. `AppState` / `ReaderCoordinator` 标注 `@MainActor`，所有 `@Published` 写入发生在主线程。
+2. `FileNode.children` 只在主线程写；节点创建（后台）不触碰已发布状态。
+3. `rootFolder` 只经 `open(_:)` 赋值；`openRoot` 只负责树与监听。
+4. 同一文档装载由 `(url, refreshToken)` 去重；跨文档由 `generation` 令牌淘汰。
+5. `expandedURLs` / `selectedFile` 是 UI 的恢复依据：树刷新通过"同 URL 节点复用"保持二者不丢。
+6. 每次导航都会执行已安装的 user script——大体积脚本必须条件安装。
+
+---
+
+## 12. 沙盒与持久化
+
+```mermaid
+stateDiagram-v2
+    [*] --> 无访问: 首次启动（欢迎页）
+    无访问 --> 持权中: ⌘O / 拖放 / 外部打开
+    持权中 --> 持权中: 切换目录 stop + start
+    持权中 --> 已持久化: recordOpen() 写 bookmark + recents
+    已持久化 --> 持权中: 下次启动 resolve(bookmark) 成功
+    已持久化 --> 无访问: 目录被删 / 书签失效（自动过滤）
+    持权中 --> 无访问: openRoot(nil)
+```
+
+- 同一二进制两种形态：`make dmg` 产物非沙盒（`ENABLE_APP_SANDBOX: NO`）；`make mas` 用 `MadReader.entitlements` 签名即沙盒版。`startAccessingSecurityScopedResource()` 在非沙盒下是安全 no-op。
+- 持久化键：`MR.lastFolderBM` / `MR.recentBM`（bookmark Data）。旧版本路径键 `MR.lastFolder` / `MR.recentFolders` 在首次启动时尽力迁移。
+- 最近列表最多 8 条，重复打开去重置顶；解析失败 / 目录不存在的条目直接丢弃。
+
+---
+
+## 13. 构建与发布管线
+
+```mermaid
+flowchart LR
+    SRC[Swift 源码 13 个文件] -->|swiftc -target arm64-apple-macos14| BIN[build/MadReader]
+    RES[Resources .js / .css] --> APP
+    PLIST[Info.plist 占位符替换] --> APP
+    ASSETS[Assets.xcassets] -.->|actool 可用时| APP
+    BIN --> APP[build/MadReader.app]
+    APP -->|hdiutil UDZO| DMG[MadReader.dmg<br/>直接分发]
+    APP -->|codesign + productbuild| PKG[MadReader-mas.pkg<br/>Transporter 上传]
+    PKG --> ASC[App Store Connect]
+```
+
+- 优先使用 CLT 的 macOS 15.2 SDK：CLT 新版 SDK 的 SwiftUI 宏属性包装器依赖 `SwiftUIMacros` 插件，而纯 CLT 环境不带该插件；完整 Xcode 环境自动走默认 SDK。
+- `make gen`（XcodeGen）仅用于在 Xcode 中编辑，不参与产物构建。
+- `.dmg` 目标在打包前做 ad-hoc 重签，规避 Apple Silicon 上未签名分发包"已损坏"的 Gatekeeper 提示。
+
+---
+
+## 14. 工程保障
+
+| 设施 | 内容 |
+|---|---|
+| 单元测试 `make test` | 纯 `swiftc` 编译 `Tests/main.swift` + 4 个无 UI 依赖的源文件，断言：编码识别（UTF-8/BOM/UTF-16/GB18030）、Markdown 扩展名判定、目录过滤与排序、mermaid 块识别、HTML payload 转义安全 |
+| CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner）：`make build` + `make test`，push / PR 触发 |
+| 发布目标 `make dmg` / `make mas` | 见 [APP_STORE_CN.md](../APP_STORE_CN.md) |
+
+---
+
+## 15. 修改指南
+
+- **新增渲染能力**：优先改 `MarkdownRenderer` 模板里的页面 JS；大体积库走"文档级条件注入"模式（参考 mermaid），不要内联进每个页面。
+- **新增文件类型**：同步修改 `FileNode.isMarkdownPath`、`Info.plist` 的 UTType 声明、`FileTreeLoader` 的过滤逻辑。
+- **动 `WebViewHost.updateNSView`**：保留 `(url, refresh)` 去重与 generation 校验，否则会出现滚动位置重置 / 快速切换串台。
+- **动文件树**：任何新状态都要考虑 FSEvents 全量重枚举后的恢复（同 URL 节点复用、展开集合、选中项）。
+- **动沙盒路径**：禁止引入绝对路径直接访问，一律走书签 + 安全作用域。
+- **提交前**：`make ci`（build + test）必须通过。

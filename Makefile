@@ -26,6 +26,14 @@ endif
 # All Swift sources
 SWIFTSRC := $(shell find $(SRC) -name '*.swift')
 
+# Unit tests: Foundation-only sources + plain-Swift assertion runner
+# (no XCTest / full Xcode required).
+TESTSRCS := $(SRC)/Models/FileNode.swift \
+            $(SRC)/Models/FileTreeLoader.swift \
+            $(SRC)/Models/DocumentLoader.swift \
+            $(SRC)/Features/Reader/MarkdownRenderer.swift
+TESTBIN  := $(BUILDDIR)/MadReaderTests
+
 # Signed installers (fill in your own identity names; see APP_STORE_CN.md)
 DIST_SIGN ?= Apple Distribution
 INST_SIGN ?= 3rd Party Mac Developer Installer
@@ -33,7 +41,7 @@ PROFILE   ?= MadReader.provisionprofile
 ENTITLEMENTS := MadReader.entitlements
 MASPKG    := $(BUILDDIR)/MadReader-mas.pkg
 
-.PHONY: all gen build run dmg mas clean resources help probe
+.PHONY: all gen build run test ci dmg mas clean resources help probe
 
 all: gen build
 
@@ -93,9 +101,23 @@ resources:
 run: build
 	@open "$(APPBUNDLE)"
 
+# Unit tests: compile the Foundation-only sources with the assertion runner.
+test:
+	@mkdir -p $(BUILDDIR)
+	@echo "==> Compiling tests…"
+	@$(SWIFTC) -target arm64-apple-macos14 -sdk "$(SDK)" \
+		$(TESTSRCS) Tests/main.swift -o $(TESTBIN)
+	@$(TESTBIN)
+
+# Same gates as CI: build + test.
+ci: build test
+
 # Package a distributable .dmg
 dmg: build
 	@rm -f $(DMG)
+	@# Ad-hoc re-sign: arm64 bundles moved to another Mac are rejected as
+	@# "damaged" by Gatekeeper when unsigned, even though they run locally.
+	@codesign --force --sign - "$(APPBUNDLE)"
 	@hdiutil create -volname "$(APP)" -srcfolder "$(APPBUNDLE)" -ov -format UDZO $(DMG) 2>/dev/null
 	@echo "Built: $(DMG)"
 
@@ -118,8 +140,10 @@ clean:
 	@echo "cleaned"
 
 help:
-	@echo "Targets: gen | build | run | dmg | mas | clean | probe"
+	@echo "Targets: gen | build | run | test | ci | dmg | mas | clean | probe"
 	@echo "  build  — compile via swiftc into $(APPBUNDLE) (no Xcode required)"
 	@echo "  run    — build + open"
+	@echo "  test   — compile + run unit tests (no Xcode required)"
+	@echo "  ci     — build + test (same gates as CI)"
 	@echo "  dmg    — build + package .dmg (direct distribution)"
 	@echo "  mas    — build + sign + package .pkg for Mac App Store (see APP_STORE_CN.md)"

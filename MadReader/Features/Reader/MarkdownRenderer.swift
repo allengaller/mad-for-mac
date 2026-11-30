@@ -3,11 +3,52 @@ import Foundation
 /// Builds a complete HTML document for a Markdown source.
 ///
 /// Rendering happens inside WKWebView using bundled `marked.js` (Markdown→HTML)
-/// and `highlight.js` (syntax highlighting). This keeps the Swift side trivial
-/// and zero-dependency, while giving best-in-class table/code/list support.
+/// and `highlight.js` (syntax highlighting). `mermaid.js` is not part of the
+/// page: the reader injects it as a document-start user script only for
+/// documents that contain a diagram (see `needsMermaid`), keeping navigation
+/// payloads at ~170 KB instead of ~3.7 MB. Everything is local — the WebView
+/// never hits the network.
 enum MarkdownRenderer {
-    /// One-time bundle lookup; caches the assembled template.
-    private static let template: String = {
+    /// One-time template assembly (marked + highlight.js + page CSS inline).
+    private static let template = buildTemplate()
+
+    /// Source of the bundled mermaid runtime, cached for the process lifetime.
+    /// Injected by the reader as a user script; nil when the resource is
+    /// missing, in which case diagrams gracefully stay plain code blocks.
+    static let mermaidRuntime: String? = Bundle.main
+        .url(forResource: "mermaid.min", withExtension: "js")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+
+    /// Produce a full HTML string for the given Markdown `source`.
+    /// `baseURL` lets relative images/links in the doc resolve against the file.
+    static func render(source: String, baseURL: URL? = nil) -> String {
+        // Embed the markdown as a JSON string (JSON string literals are valid
+        // JS). Escaping "</" afterwards is JSON-legal ("\/"), so the payload
+        // can never break out of the <script> element, and the decoded source
+        // is byte-identical — closing HTML tags in the doc survive untouched
+        // (the old blanket "</"-escape visibly corrupted them).
+        var json = String(data: (try? JSONEncoder().encode(source)) ?? Data(), encoding: .utf8) ?? "\"\""
+        json = json
+            .replacingOccurrences(of: "</", with: "<\\/")
+            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        let payload = "<script>window.__mdSource = \(json);</script>"
+        // Inject payload right after the content div (the rendering script
+        // below reads window.__mdSource).
+        return template.replacingOccurrences(of: "<div id=\"content\"></div>",
+                                             with: "<div id=\"content\"></div>\n" + payload)
+    }
+
+    /// Whether the Markdown has at least one fenced ```mermaid block (also
+    /// inside blockquotes/lists, whose fences carry `>` or indentation); the
+    /// reader uses this to decide whether to inject the mermaid runtime.
+    static func needsMermaid(_ source: String) -> Bool {
+        guard source.contains("mermaid") else { return false }
+        return source.range(of: #"(?m)^[ \t>]*(?:`{3,}|~{3,})[ \t]*mermaid\b"#,
+                            options: .regularExpression) != nil
+    }
+
+    private static func buildTemplate() -> String {
         let marked = load("marked.min", ext: "js")
         let hljs = load("highlight.min", ext: "js")
         let css = load("page", ext: "css")
@@ -51,11 +92,68 @@ enum MarkdownRenderer {
             content.textContent = src;
             return;
           }
-          // Highlight all code blocks.
+          // Mermaid: swap each ```mermaid block for a host div carrying the
+          // original source (kept in data-src for live theme re-renders).
+          var diagramCount = 0;
+          if (window.mermaid) {
+            var blocks = content.querySelectorAll('pre > code.language-mermaid');
+            for (var i = 0; i < blocks.length; i++) {
+              var pre = blocks[i].parentNode;
+              var host = document.createElement('div');
+              host.className = 'mermaid';
+              // mermaid.run() parses the host's text content; data-src keeps
+              // the source around for theme-change re-renders.
+              host.setAttribute('data-src', blocks[i].textContent);
+              host.textContent = blocks[i].textContent;
+              pre.parentNode.replaceChild(host, pre);
+              diagramCount += 1;
+            }
+          }
+          // Highlight all remaining code blocks (diagram hosts are gone).
           if (window.hljs) {
-            document.querySelectorAll('pre code').forEach(function (b) {
+            content.querySelectorAll('pre code').forEach(function (b) {
               try { window.hljs.highlightElement(b); } catch (e) {}
             });
+          }
+          if (window.mermaid && diagramCount > 0) {
+            renderDiagrams();
+            // Diagram colors are baked into the SVG, so reset each host to
+            // its source and re-render when the color scheme flips.
+            if (window.matchMedia) {
+              var mq = window.matchMedia('(prefers-color-scheme: dark)');
+              var onChange = function () {
+                var hosts = content.querySelectorAll('.mermaid');
+                for (var i = 0; i < hosts.length; i++) {
+                  hosts[i].removeAttribute('data-processed');
+                  hosts[i].textContent = hosts[i].getAttribute('data-src') || '';
+                }
+                renderDiagrams();
+              };
+              if (mq.addEventListener) { mq.addEventListener('change', onChange); }
+              else if (mq.addListener) { mq.addListener(onChange); }
+            }
+          }
+
+          function renderDiagrams() {
+            if (!window.mermaid) { return; }
+            var hosts = content.querySelectorAll('.mermaid');
+            if (!hosts.length) { return; }
+            var dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            try {
+              window.mermaid.initialize({
+                startOnLoad: false,
+                securityLevel: 'strict',
+                theme: dark ? 'dark' : 'default',
+                fontFamily: getComputedStyle(document.body).fontFamily || 'sans-serif',
+                flowchart: { useMaxWidth: true },
+                sequence: { useMaxWidth: true, wrap: true },
+                gantt: { useMaxWidth: true }
+              });
+              // Async by design; on failure mermaid renders its own error
+              // diagram in place, leaving the rest of the page intact.
+              window.mermaid.run({ nodes: Array.prototype.slice.call(hosts) })
+                .catch(function () {});
+            } catch (e) {}
           }
         })();
         </script>
@@ -74,20 +172,41 @@ enum MarkdownRenderer {
           }
           window.__mrOutline = outline;
         })();
-        // In-document find: restore the pristine HTML, then wrap every match
-        // in a <mark>. Text-node only (no cross-element matches) — fine for
-        // prose and code lines.
+        // In-document find: unwrap the previous round of <mark>s in place —
+        // never re-parse the whole DOM, so mermaid SVGs survive untouched —
+        // then wrap every text match. Diagram text is skipped: HTML <mark>s
+        // inside SVG would corrupt it. Text-node only (no cross-element
+        // matches) — fine for prose and code lines.
+        function mrUnwrapMarks() {
+          var content = document.getElementById('content');
+          if (content) {
+            var marks = content.querySelectorAll('mark.mr-find');
+            for (var i = 0; i < marks.length; i++) {
+              var m = marks[i];
+              var parent = m.parentNode;
+              parent.replaceChild(document.createTextNode(m.textContent), m);
+              parent.normalize();
+            }
+          }
+          window.__mrMarks = [];
+          window.__mrIndex = -1;
+        }
         window.__mrFind = function (q) {
           var content = document.getElementById('content');
           if (!content) { return JSON.stringify({ count: 0, index: -1 }); }
-          if (!window.__mdOriginal) { window.__mdOriginal = content.innerHTML; }
-          content.innerHTML = window.__mdOriginal;
-          window.__mrMarks = [];
-          window.__mrIndex = -1;
+          mrUnwrapMarks();
           var count = 0;
           if (q) {
             var ql = q.toLowerCase();
-            var walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
+            var walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, {
+              acceptNode: function (node) {
+                var p = node.parentElement;
+                if (p && p.closest && p.closest('.mermaid')) {
+                  return NodeFilter.FILTER_REJECT;
+                }
+                return NodeFilter.FILTER_ACCEPT;
+              }
+            });
             var textNodes = [];
             while (walker.nextNode()) { textNodes.push(walker.currentNode); }
             for (var t = 0; t < textNodes.length; t++) {
@@ -132,35 +251,12 @@ enum MarkdownRenderer {
           return JSON.stringify({ count: marks.length, index: cur });
         };
         window.__mrClear = function () {
-          var content = document.getElementById('content');
-          if (content && window.__mdOriginal) { content.innerHTML = window.__mdOriginal; }
-          window.__mrMarks = [];
-          window.__mrIndex = -1;
+          mrUnwrapMarks();
         };
         </script>
         </body>
         </html>
         """
-    }()
-
-    /// Produce a full HTML string for the given Markdown `source`.
-    /// `baseURL` lets relative images/links in the doc resolve against the file.
-    static func render(source: String, baseURL: URL? = nil) -> String {
-        // Embed the markdown as a JSON string (JSON string literals are valid
-        // JS). Escaping "</" afterwards is JSON-legal ("\/"), so the payload
-        // can never break out of the <script> element, and the decoded source
-        // is byte-identical — closing HTML tags in the doc survive untouched
-        // (the old blanket "</"-escape visibly corrupted them).
-        var json = String(data: (try? JSONEncoder().encode(source)) ?? Data(), encoding: .utf8) ?? "\"\""
-        json = json
-            .replacingOccurrences(of: "</", with: "<\\/")
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        let payload = "<script>window.__mdSource = \(json);</script>"
-        // Inject payload right after the content div (the rendering script
-        // below reads window.__mdSource).
-        return template.replacingOccurrences(of: "<div id=\"content\"></div>",
-                                             with: "<div id=\"content\"></div>\n" + payload)
     }
 
     private static func load(_ name: String, ext: String) -> String {

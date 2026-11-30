@@ -39,6 +39,10 @@ Carthage/Build/
 *.app.dSYM.zip
 *.app.dSYM
 
+# Code signing / App Store artifacts
+MadReader.provisionprofile
+*.pkg
+
 # Local overrides
 .env
 .env.local

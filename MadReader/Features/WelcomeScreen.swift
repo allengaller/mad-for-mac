@@ -112,102 +112,52 @@ struct WelcomeScreen: View {
     }
 }
 
-/// The "Mad" mark — flat comic style: paper badge, hot-red face in bold ink
-/// outlines, lightning bolt. No gradients, no gloss; reads hand-drawn.
-/// Pure vectors, so it doubles as the Dock icon (see appIconImage).
+/// The "Mad" mark — one red angry face, flat comic ink style. Nothing else:
+/// no badge, no props. Pure vectors, so it doubles as the Dock icon
+/// (see appIconImage).
 struct MadLogo: View {
-    /// One ink color for every outline and feature — keeps it poster-flat.
+    /// One ink color for the outline and features — keeps it poster-flat.
     private let ink = Color(red: 0.17, green: 0.08, blue: 0.04)
+    /// Hot red face.
+    private let red = Color(red: 0.94, green: 0.16, blue: 0.12)
 
     var body: some View {
         ZStack {
-            badge
-            face
-            bolt
-        }
-        .aspectRatio(1, contentMode: .fit)
-    }
-
-    /// Bright yellow — the stage.
-    private var badge: some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(Color(red: 1.00, green: 0.81, blue: 0.00))
-    }
-
-    /// Bright-red raging face, mouth wide open mid-shout.
-    private var face: some View {
-        ZStack {
             Circle()
-                .fill(Color(red: 1.00, green: 0.23, blue: 0.19))
+                .fill(red)
+                .padding(2)
             Circle()
                 .strokeBorder(ink, lineWidth: 5)
+                .padding(2)
 
-            // Eyes — squeezed whites with pupils, brows bearing down on them.
-            eye(x: -14)
-            eye(x: 14)
+            brow.rotationEffect(.degrees(20)).offset(x: -19, y: -21)
+            brow.rotationEffect(.degrees(-20)).offset(x: 19, y: -21)
 
-            MadBrow()
-                .rotationEffect(.degrees(22))
-                .offset(x: -14, y: -14)
-            MadBrow()
-                .rotationEffect(.degrees(-22))
-                .offset(x: 14, y: -14)
+            eye.offset(x: -15, y: -3)
+            eye.offset(x: 15, y: -3)
 
-            // Open shouting mouth — the bolt blasts out of it.
-            ZStack {
-                Ellipse()
-                    .fill(ink)
-                    .frame(width: 26, height: 18)
-                Ellipse()
-                    .fill(Color(red: 0.62, green: 0.06, blue: 0.06))
-                    .frame(width: 14, height: 8)
-                    .offset(y: 5)
-            }
-            .rotationEffect(.degrees(8))
-            .offset(y: 16)
+            Frown()
+                .stroke(ink, style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                .frame(width: 38, height: 16)
+                .offset(y: 18)
+        }
+        .frame(width: 96, height: 96)
+    }
 
-            // Manga anger vein 💢 on the temple.
-            ZStack {
-                Capsule().frame(width: 9, height: 3).rotationEffect(.degrees(45)).offset(x: -5, y: -5)
-                Capsule().frame(width: 9, height: 3).rotationEffect(.degrees(-45)).offset(x: 5, y: -5)
-                Capsule().frame(width: 9, height: 3).rotationEffect(.degrees(135)).offset(x: -5, y: 5)
-                Capsule().frame(width: 9, height: 3).rotationEffect(.degrees(-135)).offset(x: 5, y: 5)
-            }
+    private var brow: some View {
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .frame(width: 28, height: 8)
             .foregroundStyle(ink)
-            .offset(x: -30, y: -30)
-        }
-        .frame(width: 74, height: 74)
     }
 
-    private func eye(x: CGFloat) -> some View {
-        ZStack {
-            Ellipse()
-                .fill(.white)
-                .frame(width: 13, height: 11)
-            Circle()
-                .fill(ink)
-                .frame(width: 5.5, height: 5.5)
-                .offset(y: 1)
-        }
-        .offset(x: x, y: -5)
-    }
-
-    /// A real lightning bolt, blasting out of the mouth toward the corner.
-    private var bolt: some View {
-        MadBolt()
-            .fill(Color(red: 1.00, green: 0.87, blue: 0.10))
-            .overlay(
-                MadBolt()
-                    .stroke(ink, style: StrokeStyle(lineWidth: 3.5, lineJoin: .round))
-            )
-            .frame(width: 28, height: 44)
-            .rotationEffect(.degrees(40))
-            .offset(x: 21, y: 22)
+    private var eye: some View {
+        Ellipse()
+            .fill(ink)
+            .frame(width: 9, height: 12)
     }
 
     /// Render the mark at Dock-icon resolution. The mark is designed at 96pt
-    /// with fixed-size features, so lay it out at 96 and scale up as a whole —
-    /// laying out directly at 512 would leave the face tiny inside the badge.
+    /// with fixed-size features, so lay it out at 96 and scale up as a whole.
     @MainActor
     static func appIconImage() -> NSImage {
         let size = NSSize(width: 512, height: 512)
@@ -230,30 +180,13 @@ struct MadLogo: View {
     }
 }
 
-/// One angry eyebrow — a bold rounded slab.
-private struct MadBrow: View {
-    var body: some View {
-        RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .frame(width: 21, height: 7)
-            .foregroundStyle(Color(red: 0.17, green: 0.08, blue: 0.04))
-    }
-}
-
-/// Classic zigzag lightning bolt.
-private struct MadBolt: Shape {
+/// The downturned angry mouth — a plain arc, stroke only.
+private struct Frown: Shape {
     func path(in rect: CGRect) -> Path {
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
-        }
         var p = Path()
-        p.move(to: pt(0.62, 0.02))
-        p.addLine(to: pt(0.16, 0.56))
-        p.addLine(to: pt(0.42, 0.56))
-        p.addLine(to: pt(0.30, 0.98))
-        p.addLine(to: pt(0.84, 0.38))
-        p.addLine(to: pt(0.52, 0.38))
-        p.addLine(to: pt(0.80, 0.02))
-        p.closeSubpath()
+        p.move(to: CGPoint(x: rect.minX + 4, y: rect.maxY - 1))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - 4, y: rect.maxY - 1),
+                       control: CGPoint(x: rect.midX, y: rect.minY + 2))
         return p
     }
 }

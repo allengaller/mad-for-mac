@@ -36,7 +36,7 @@ struct OutlinePanel: View {
                                     .padding(.leading, CGFloat(item.level - 1) * 14)
                             }
                             .buttonStyle(.plain)
-                            .font(item.level <= 1 ? .callout.weight(.semibold) : .callout)
+                            .font(.system(size: 13))
                             .foregroundStyle(item.level <= 2 ? Color.primary : Color.secondary)
                             .padding(.vertical, 2)
                         }
@@ -53,7 +53,7 @@ struct OutlinePanel: View {
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(.tertiary)
             Text(text)
-                .font(.callout)
+                .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }

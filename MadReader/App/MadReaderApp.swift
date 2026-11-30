@@ -53,6 +53,14 @@ struct MadReaderApp: App {
             Button("下一个文件") { state.moveSelection(by: 1) }
                 .keyboardShortcut(.downArrow, modifiers: [])
         }
+        CommandGroup(after: .sidebar) {
+            Button("放大") { ReaderCoordinator.shared.zoomIn() }
+                .keyboardShortcut("=", modifiers: .command)
+            Button("缩小") { ReaderCoordinator.shared.zoomOut() }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("实际大小") { ReaderCoordinator.shared.resetZoom() }
+                .keyboardShortcut("0", modifiers: .command)
+        }
     }
 
     /// Route an external "open" event: open the folder/file in the shared state.

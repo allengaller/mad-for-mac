@@ -101,9 +101,46 @@ final class ReaderCoordinator: ObservableObject {
     /// the heading outline extracted from the page.
     var onOutline: (([OutlineItem]) -> Void)?
 
+    /// Last issued page, replayed verbatim if the Web content process dies
+    /// (WebKit recycling, memory pressure) — a dead pane recovers instead of
+    /// going permanently blank.
+    private var lastPage: (html: String, baseURL: URL, needsMermaid: Bool)?
+
+    /// Page zoom driven by ⌘+/⌘-/⌘0 in the View menu. Lives on the
+    /// WKWebView itself so it survives document switches.
+    private(set) var pageZoom: CGFloat = 1.0
+
+    func zoomIn() { applyZoom(pageZoom + 0.1) }
+    func zoomOut() { applyZoom(pageZoom - 0.1) }
+    func resetZoom() { applyZoom(1.0) }
+
+    private func applyZoom(_ value: CGFloat) {
+        let clamped = min(max(value, 0.7), 2.5)
+        pageZoom = (clamped * 10).rounded() / 10
+        webView.pageZoom = pageZoom
+    }
+
     init() {
         webView.navigationDelegate = navigationDelegate
         navigationDelegate.onLoaded = { [weak self] in self?.emitOutline() }
+        navigationDelegate.onProcessTerminated = { [weak self] in self?.reloadLastPage() }
+        // Warm the mermaid runtime off the main thread so the first document
+        // with a diagram doesn't stall on a 3.4 MB bundle read.
+        DispatchQueue.global(qos: .utility).async { _ = MarkdownRenderer.mermaidRuntime }
+    }
+
+    /// Throttle for crash replays (see `reloadLastPage`).
+    private var lastReplayAt = Date.distantPast
+
+    /// Re-show the last issued page after a WebKit content-process crash.
+    private func reloadLastPage() {
+        // A page that crashes the process deterministically must not be
+        // replayed in a tight loop; one replay per 3 s at most.
+        guard let page = lastPage,
+              Date().timeIntervalSince(lastReplayAt) > 3 else { return }
+        lastReplayAt = Date()
+        setMermaidRuntimeInstalled(page.needsMermaid)
+        webView.loadHTMLString(page.html, baseURL: page.baseURL)
     }
 
     /// Registers a load request and returns its generation token, or nil when
@@ -116,9 +153,33 @@ final class ReaderCoordinator: ObservableObject {
         return requestGeneration
     }
 
-    func load(_ html: String, baseURL: URL, generation: Int) {
+    func load(_ html: String, baseURL: URL, generation: Int, needsMermaid: Bool) {
         guard generation == requestGeneration else { return }
+        lastPage = (html, baseURL, needsMermaid)
+        setMermaidRuntimeInstalled(needsMermaid)
         webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
+    /// Whether the mermaid runtime user script is currently installed. Plain
+    /// documents must not carry it: the 3.4 MB bundle is evaluated on every
+    /// navigation while installed.
+    private var isMermaidRuntimeInstalled = false
+
+    private func setMermaidRuntimeInstalled(_ needed: Bool) {
+        let controller = webView.configuration.userContentController
+        if needed {
+            guard !isMermaidRuntimeInstalled,
+                  let runtime = MarkdownRenderer.mermaidRuntime else { return }
+            controller.addUserScript(WKUserScript(source: runtime,
+                                                  injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true))
+            isMermaidRuntimeInstalled = true
+        } else if isMermaidRuntimeInstalled {
+            // The controller API only removes all user scripts; MadReader
+            // installs exactly this one, so this is equivalent.
+            controller.removeAllUserScripts()
+            isMermaidRuntimeInstalled = false
+        }
     }
 
     private func emitOutline() {
@@ -148,10 +209,11 @@ struct WebViewHost: NSViewRepresentable {
         let url = file.url
         let base = url.deletingLastPathComponent()
         DispatchQueue.global(qos: .userInitiated).async {
-            let source = (try? String(contentsOf: url, encoding: .utf8)) ?? "（无法读取文件）"
+            let source = DocumentLoader.loadSource(at: url)
+            let needsMermaid = MarkdownRenderer.needsMermaid(source)
             let html = MarkdownRenderer.render(source: source, baseURL: base)
             DispatchQueue.main.async {
-                coordinator.load(html, baseURL: base, generation: generation)
+                coordinator.load(html, baseURL: base, generation: generation, needsMermaid: needsMermaid)
             }
         }
     }
@@ -166,8 +228,16 @@ private final class ReaderNavigationDelegate: NSObject, WKNavigationDelegate {
     /// Fires after the rendered page finished loading (used to fetch outline).
     var onLoaded: (() -> Void)?
 
+    /// Fires when the Web content process crashes; the coordinator replays
+    /// the last page so the pane never stays blank.
+    var onProcessTerminated: (() -> Void)?
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         onLoaded?()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        onProcessTerminated?()
     }
 
     func webView(_ webView: WKWebView,
@@ -209,6 +279,9 @@ private struct FindBar: View {
     @EnvironmentObject private var state: AppState
     @State private var query = ""
     @State private var result = FindResult(count: 0, index: -1)
+    /// Monotonic token; late JS replies from an older query are dropped
+    /// instead of overwriting the current counter.
+    @State private var evaluateGeneration = 0
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -280,8 +353,11 @@ private struct FindBar: View {
     }
 
     private func evaluate(_ js: String) {
+        evaluateGeneration += 1
+        let generation = evaluateGeneration
         coordinator.webView.evaluateJavaScript(js) { obj, _ in
-            guard let s = obj as? String,
+            guard generation == evaluateGeneration,
+                  let s = obj as? String,
                   let data = s.data(using: .utf8),
                   let r = try? JSONDecoder().decode(FindResult.self, from: data) else { return }
             result = r
