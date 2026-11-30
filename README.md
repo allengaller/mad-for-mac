@@ -6,7 +6,7 @@
 
 ## 特性
 
-- **目录即书库** — ⌘O 选目录、拖放到窗口 / Dock 图标、`open -a` 打开；只索引 `.md / .markdown / .mdown / .mkd`，记住最近目录并在启动时恢复。
+- **目录即书库** — ⌘O 选目录、拖放到窗口 / Dock 图标、`open -a` 打开；只索引 `.md / .markdown / .mdown / .mkd`，打开目录自动优先选中 `README.md` / `index.md`。
 - **懒加载文件树** — 后台枚举、展开才读取，过滤 `.git` / `node_modules` 等噪音目录；几万个文件不卡。
 - **秒开离线渲染** — WKWebView 单例复用 + 本地 marked.js / highlight.js，零第三方依赖；文档内的远程资源被 `WKContentRuleList` 阻断，外链点击仍交浏览器。
 - **Mermaid 图** — 只对含 `mermaid` 代码块的文档注入运行时（3.4MB 大库不拖累普通文档），流程图 / 时序图离线渲染，跟随系统明暗主题重绘。
@@ -14,8 +14,9 @@
 - **编码宽容** — 自动识别 UTF-8（含 BOM）/ UTF-16 / GB18030，老仓库里的非 UTF-8 文档也能直接打开。
 - **页内查找 ⌘F** — 实时高亮全部匹配、n/N 计数、↑↓ / Enter 循环跳转、Esc 关闭。
 - **文章目录 ⇧⌘T** — 目录固定在阅读区左侧（布局与 mad-for-web 一致），滚动时高亮当前章节，点击直达；折叠状态跨启动记忆。
-- **键盘流** — ↑↓ 切换文件、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。
-- **目录记忆** — 最近目录与启动恢复基于 bookmark 持久化；失效或被删除的条目自动过滤。个人自用为主，不走上架/对外分发。
+- **导航记忆** — 前进 / 后退（⌘[ / ⌘]）、最近文件（菜单 + 欢迎页）、每篇文档的阅读位置（跨启动恢复）；失效的目录 / 文件条目自动过滤。
+- **阅读增强** — 代码块一键复制、图片点击放大（lightbox）、顶部阅读进度条。
+- **键盘流** — ↑↓ 切换文件（阅读区内同样有效）、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。个人自用为主，不走上架 / 对外分发。
 
 ## 快速开始
 
@@ -98,7 +99,7 @@ mad-for-mac/
 ├── Tests/              # 单元测试（harness + 按模块拆分的套件，纯 swiftc）
 ├── Scripts/            # GenerateAppIcon.swift（make icon）
 ├── Config/             # Version.xcconfig：版本号单一来源
-├── docs/               # ARCHITECTURE.md 架构图解
+├── docs/               # ARCHITECTURE.md 架构图解 + ROADMAP.md 开发计划
 ├── archive/            # 旧项目归档
 ├── .github/workflows/  # CI：build + test + icon-check
 ├── Makefile            # build / run / test / icon / dmg
@@ -108,8 +109,7 @@ mad-for-mac/
 
 ## 已知限制
 
-- 切走再切回同一文件会回到顶部（阅读位置记忆未实现）。
-- 只有单文档页内查找 ⌘F，不做全库搜索。
+- 只有单文档页内查找 ⌘F，不做全库搜索（见 Roadmap 迭代 3）。
 - 正式 AppIcon 已内置（`make icon` 从矢量 mark 重生成全部尺寸）；无 `actool` 的纯 CLT 环境会跳过 `Assets.car`，Dock 图标退回代码绘制的矢量 mark。
 
 范围上刻意保持精简：不做编辑、同步 / 云、插件系统。
@@ -117,6 +117,7 @@ mad-for-mac/
 ## 文档
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构与关键流程（diagram 解析）
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 功能发展建议与迭代状态
 
 ## License
 
