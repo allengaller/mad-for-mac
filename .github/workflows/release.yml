@@ -1,0 +1,27 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build + test
+        run: make ci
+
+      - name: Package .dmg
+        run: make dmg
+
+      - name: Attach .dmg to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/MadReader.dmg
+          generate_release_notes: true

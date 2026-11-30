@@ -5,12 +5,14 @@ options:
     macOS: "14.0"
   developmentLanguage: zh-Hans
   createIntermediateGroups: true
+# Versions come from Config/Version.xcconfig — the same file the Makefile reads.
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
 settings:
   base:
     SWIFT_VERSION: "5"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "1"
     PRODUCT_NAME: MadReader
     GENERATE_INFOPLIST_FILE: NO
     INFOPLIST_FILE: MadReader/Info.plist
@@ -36,5 +38,3 @@ targets:
         # Direct distribution: no sandbox → free file access, fastest path.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
-        # Support dragging folders onto the Dock icon.
-        LSUIElement: NO

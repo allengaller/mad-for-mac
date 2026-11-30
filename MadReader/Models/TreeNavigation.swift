@@ -1,0 +1,32 @@
+import Foundation
+
+/// Pure helpers for the sidebar tree: flattening the visible rows and moving
+/// the ↑/↓ selection. Extracted from AppState so the logic is unit-testable
+/// without SwiftUI or a live filesystem.
+enum TreeNavigation {
+    /// Visible nodes in depth-first order: `root` is not included; each of its
+    /// children is listed, and folders contribute their children only while
+    /// they are expanded.
+    static func flattenVisible(root: FileNode, expanded: Set<URL>) -> [FileNode] {
+        var out: [FileNode] = []
+        appendVisible(root, expanded: expanded, into: &out)
+        return out
+    }
+
+    private static func appendVisible(_ node: FileNode, expanded: Set<URL>,
+                                      into out: inout [FileNode]) {
+        guard node.isFolder, expanded.contains(node.url) else { return }
+        for child in node.children ?? [] {
+            out.append(child)
+            if child.isFolder { appendVisible(child, expanded: expanded, into: &out) }
+        }
+    }
+
+    /// Clamped index for one selection step; nil when the list is empty.
+    /// Starting from no selection lands on the first item in either direction.
+    static func advance(index: Int?, count: Int, delta: Int) -> Int? {
+        guard count > 0 else { return nil }
+        let current = index ?? -1
+        return min(max(current + delta, 0), count - 1)
+    }
+}
