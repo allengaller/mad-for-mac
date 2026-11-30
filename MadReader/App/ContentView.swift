@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Root layout: welcome screen when no folder is open, otherwise the
-/// sidebar + reader split view.
+/// sidebar + article TOC + reader layout.
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
 
@@ -26,15 +26,25 @@ struct ContentView: View {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 260, max: 440)
         } detail: {
-            ReaderView()
-        }
-        // Scene-level inspector: macOS treats it as a trailing column with the
-        // same floating treatment as the sidebar — symmetric corners. Nesting
-        // it inside the detail column clips it to that column instead.
-        .inspector(isPresented: $state.isOutlineVisible) {
-            OutlinePanel()
+            // Sidebar | TOC | Reader — the TOC sits immediately left of the
+            // article, matching mad-for-web's reader layout. Below two
+            // headings it collapses away (like the web's toc-empty rule).
+            HStack(spacing: 0) {
+                if showsOutlineColumn {
+                    OutlinePanel()
+                        .frame(width: 210)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                    Divider()
+                }
+                ReaderView()
+            }
+            .animation(.easeOut(duration: 0.15), value: showsOutlineColumn)
         }
         .navigationTitle(state.selectedFile?.name ?? "")
         .navigationSubtitle(root.lastPathComponent)
+    }
+
+    private var showsOutlineColumn: Bool {
+        state.isOutlineVisible && state.selectedFile != nil && state.outline.count > 1
     }
 }

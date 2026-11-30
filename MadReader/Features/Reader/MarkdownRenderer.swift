@@ -40,11 +40,12 @@ enum MarkdownRenderer {
     }
 
     /// Whether the Markdown has at least one fenced ```mermaid block (also
-    /// inside blockquotes/lists, whose fences carry `>` or indentation); the
-    /// reader uses this to decide whether to inject the mermaid runtime.
+    /// inside blockquotes / list items, whose fences carry `>`, indentation
+    /// or a list marker); the reader uses this to decide whether to inject
+    /// the mermaid runtime.
     static func needsMermaid(_ source: String) -> Bool {
         guard source.contains("mermaid") else { return false }
-        return source.range(of: #"(?m)^[ \t>]*(?:`{3,}|~{3,})[ \t]*mermaid\b"#,
+        return source.range(of: #"(?m)^[ \t>]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:`{3,}|~{3,})[ \t]*mermaid\b"#,
                             options: .regularExpression) != nil
     }
 
@@ -172,6 +173,42 @@ enum MarkdownRenderer {
           }
           window.__mrOutline = outline;
         })();
+        </script>
+        <script>
+        // Scroll spy for the article TOC: report the heading at the top of the
+        // viewport to the native side (mrActive handler), so the left column
+        // can accent the active section like mad-for-web.
+        (function () {
+          if (!window.webkit || !window.webkit.messageHandlers ||
+              !window.webkit.messageHandlers.mrActive) { return; }
+          var content = document.getElementById('content');
+          if (!content) { return; }
+          var handler = window.webkit.messageHandlers.mrActive;
+          var last = null;
+          var scheduled = false;
+          function report() {
+            scheduled = false;
+            var headings = content.querySelectorAll('h1,h2,h3,h4');
+            var current = null;
+            for (var i = 0; i < headings.length; i++) {
+              if (headings[i].getBoundingClientRect().top > 72) { break; }
+              current = headings[i];
+            }
+            var id = current ? current.id : '';
+            if (id !== last) { last = id; try { handler.postMessage(id); } catch (e) {} }
+          }
+          function schedule() {
+            if (scheduled) { return; }
+            scheduled = true;
+            if (window.requestAnimationFrame) { window.requestAnimationFrame(report); }
+            else { setTimeout(report, 50); }
+          }
+          window.addEventListener('scroll', schedule, { passive: true });
+          window.addEventListener('resize', schedule, { passive: true });
+          report();
+        })();
+        </script>
+        <script>
         // In-document find: unwrap the previous round of <mark>s in place —
         // never re-parse the whole DOM, so mermaid SVGs survive untouched —
         // then wrap every text match. Diagram text is skipped: HTML <mark>s

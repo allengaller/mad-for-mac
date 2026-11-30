@@ -13,9 +13,11 @@ struct ReaderView: View {
             if let file = state.selectedFile {
                 WebViewHost(coordinator: coordinator, file: file, refresh: state.refreshToken)
                     .onChange(of: file.id) { _, _ in
-                        // The new page starts clean; stale marks/counters would
-                        // only confuse — reset the find bar too.
+                        // The new page starts clean; stale marks, counters and
+                        // the previous document's outline would only confuse.
                         state.isFindVisible = false
+                        state.outline = []
+                        state.activeOutlineID = nil
                     }
             } else {
                 emptyState
@@ -38,13 +40,14 @@ struct ReaderView: View {
                 } label: {
                     Image(systemName: "list.bullet.indent")
                 }
-                .help("大纲（⇧⌘T）")
+                .help("目录（⇧⌘T）")
             }
         }
         .onAppear {
             // AppState is a process-lifetime singleton; a strong capture here
             // lives exactly as long as the coordinator itself.
             coordinator.onOutline = { items in state.outline = items }
+            coordinator.onActiveHeading = { id in state.activeOutlineID = id }
         }
     }
 
@@ -68,6 +71,7 @@ final class ReaderCoordinator: ObservableObject {
     static let shared = ReaderCoordinator()
 
     private let navigationDelegate = ReaderNavigationDelegate()
+    private let activeHeadingProxy = ActiveHeadingProxy()
 
     let webView: WKWebView = {
         let config = WKWebViewConfiguration()
@@ -101,6 +105,10 @@ final class ReaderCoordinator: ObservableObject {
     /// the heading outline extracted from the page.
     var onOutline: (([OutlineItem]) -> Void)?
 
+    /// Called on the main thread with the heading id at the top of the
+    /// viewport (scroll spy), or nil above the first heading.
+    var onActiveHeading: ((String?) -> Void)?
+
     /// Last issued page, replayed verbatim if the Web content process dies
     /// (WebKit recycling, memory pressure) — a dead pane recovers instead of
     /// going permanently blank.
@@ -124,6 +132,9 @@ final class ReaderCoordinator: ObservableObject {
         webView.navigationDelegate = navigationDelegate
         navigationDelegate.onLoaded = { [weak self] in self?.emitOutline() }
         navigationDelegate.onProcessTerminated = { [weak self] in self?.reloadLastPage() }
+        webView.configuration.userContentController.add(activeHeadingProxy, name: "mrActive")
+        activeHeadingProxy.onActive = { [weak self] id in self?.onActiveHeading?(id) }
+        installOfflineRules()
         // Warm the mermaid runtime off the main thread so the first document
         // with a diagram doesn't stall on a 3.4 MB bundle read.
         DispatchQueue.global(qos: .utility).async { _ = MarkdownRenderer.mermaidRuntime }
@@ -158,6 +169,31 @@ final class ReaderCoordinator: ObservableObject {
         lastPage = (html, baseURL, needsMermaid)
         setMermaidRuntimeInstalled(needsMermaid)
         webView.loadHTMLString(html, baseURL: baseURL)
+    }
+
+    /// Block every network subresource a document could reference (remote
+    /// images, styles, fonts, media). The reader itself never needs the
+    /// network; external link clicks still reach the browser through the
+    /// navigation delegate.
+    private static let offlineRuleJSON = """
+    [{
+      "trigger": {
+        "url-filter": "^https?://",
+        "resource-type": ["image", "style-sheet", "script", "font", "media", "raw", "svg-document"]
+      },
+      "action": { "type": "block" }
+    }]
+    """
+
+    private func installOfflineRules() {
+        WKContentRuleListStore.default()?.compileContentRuleList(
+            forIdentifier: "mr-offline",
+            encodedContentRuleList: Self.offlineRuleJSON) { [weak self] list, _ in
+            guard let list else { return }
+            DispatchQueue.main.async {
+                self?.webView.configuration.userContentController.add(list)
+            }
+        }
     }
 
     /// Whether the mermaid runtime user script is currently installed. Plain
@@ -216,6 +252,19 @@ struct WebViewHost: NSViewRepresentable {
                 coordinator.load(html, baseURL: base, generation: generation, needsMermaid: needsMermaid)
             }
         }
+    }
+}
+
+/// Forwards scroll-spy updates from the rendered page (handler `mrActive`).
+private final class ActiveHeadingProxy: NSObject, WKScriptMessageHandler {
+    /// Always invoked on the main thread; an empty body means "no heading".
+    var onActive: ((String?) -> Void)?
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "mrActive" else { return }
+        let raw = message.body as? String ?? ""
+        DispatchQueue.main.async { self.onActive?(raw.isEmpty ? nil : raw) }
     }
 }
 

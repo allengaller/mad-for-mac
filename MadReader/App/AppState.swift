@@ -37,9 +37,18 @@ final class AppState: ObservableObject {
     /// Heading outline of the current document (fetched after page load).
     @Published var outline: [OutlineItem] = []
 
-    /// Visibility of the find bar and the outline inspector.
+    /// Visibility of the find bar and the article TOC column (left of the
+    /// reader, mirroring mad-for-web's reader layout). The TOC preference
+    /// persists across launches; the column only appears when the document
+    /// actually has an outline (`ContentView.showsOutlineColumn`).
     @Published var isFindVisible = false
-    @Published var isOutlineVisible = true
+    @Published var isOutlineVisible: Bool = UserDefaults.standard.object(forKey: "MR.tocVisible") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(isOutlineVisible, forKey: "MR.tocVisible") }
+    }
+
+    /// Heading id currently at the top of the viewport (scroll spy reported
+    /// by the rendered page); nil above the first heading.
+    @Published var activeOutlineID: String?
 
     /// Set true right after opening a root so the first load auto-selects a file.
     private var pendingAutoSelect = false
@@ -219,18 +228,7 @@ final class AppState: ObservableObject {
     /// Internal so the sidebar can call it after an expand/collapse toggle.
     func rebuildFlat() {
         guard let root = rootNode else { flatNodes = []; return }
-        var out: [FileNode] = []
-        appendVisible(root, into: &out)
-        flatNodes = out
-    }
-
-    private func appendVisible(_ node: FileNode, into out: inout [FileNode]) {
-        guard node.isFolder, expandedURLs.contains(node.url) else { return }
-        let kids = node.children ?? []
-        for child in kids {
-            out.append(child)
-            if child.isFolder { appendVisible(child, into: &out) }
-        }
+        flatNodes = TreeNavigation.flattenVisible(root: root, expanded: expandedURLs)
     }
 
     private func selectFirstMarkdown() {
@@ -239,11 +237,10 @@ final class AppState: ObservableObject {
 
     /// Move selection by `delta` among visible markdown files.
     func moveSelection(by delta: Int) {
-        guard !flatNodes.isEmpty else { return }
         let md = flatNodes.filter { $0.kind == .markdown }
-        guard !md.isEmpty else { return }
-        let idx = selectedFile.flatMap { md.firstIndex(of: $0) } ?? -1
-        let next = min(max(idx + delta, 0), md.count - 1)
-        selectedFile = md[next]
+        guard let idx = TreeNavigation.advance(
+            index: selectedFile.flatMap { md.firstIndex(of: $0) },
+            count: md.count, delta: delta) else { return }
+        selectedFile = md[idx]
     }
 }

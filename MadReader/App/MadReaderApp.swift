@@ -12,7 +12,7 @@ struct MadReaderApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(state)
-                .frame(minWidth: 720, minHeight: 460)
+                .frame(minWidth: 860, minHeight: 460)
                 .handlesExternalEvents(preferring: ["main"], allowing: ["main"])
                 .onOpenURL { url in handleOpen(url) }
         }
@@ -45,7 +45,7 @@ struct MadReaderApp: App {
             .keyboardShortcut("f", modifiers: .command)
             Button("刷新") { state.refresh() }
                 .keyboardShortcut("r", modifiers: .command)
-            Button("大纲") { state.isOutlineVisible.toggle() }
+            Button("目录") { state.isOutlineVisible.toggle() }
                 .keyboardShortcut("t", modifiers: [.command, .shift])
             Divider()
             Button("上一个文件") { state.moveSelection(by: -1) }
