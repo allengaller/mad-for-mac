@@ -60,7 +60,7 @@ flowchart TB
         Welcome[WelcomeScreen<br/>空状态 / 拖放 / 最近打开]
         Sidebar[SidebarView / NodeRow<br/>文件树]
         Reader[ReaderView + FindBar<br/>阅读区与查找 HUD]
-        Outline[OutlinePanel<br/>标题大纲 inspector]
+        Outline[OutlinePanel<br/>文章目录（左侧栏）]
     end
     subgraph S["状态层 · MainActor"]
         AppState[AppState<br/>唯一数据源单例]
@@ -95,16 +95,17 @@ flowchart TB
 |---|---|---|
 | `App/MadReaderApp.swift` | `@main`、菜单命令、外部打开事件路由 | `handlesExternalEvents` 把 Dock/Finder 打开事件收敛到同一窗口；`onOpenURL` 区分目录与 `.md` |
 | `App/AppState.swift` | 当前目录、选中文件、展开集合、扁平列表、大纲、刷新令牌 | 所有变更在主线程；`rootFolder` 只经 `open(_:)` 写入；`loadingURLs` 去重并发载入；FSEvents 回调只重读"被改动到的当前文件" |
-| `App/ContentView.swift` | 根布局：欢迎页 ↔ 侧栏 + 阅读区 + inspector | inspector 提升到 scene 层以取得与侧栏对称的圆角浮层样式 |
+| `App/ContentView.swift` | 根布局：欢迎页 ↔ 侧栏 + 文章目录列 + 阅读区 | 目录列内嵌于 detail、紧贴阅读区左侧（对齐 mad-for-web 的 reader-layout）；仅当大纲 >1 项且偏好开启时出现 |
 | `Models/FileNode.swift` | 树节点（URL 即身份） | `ObservableObject`，`children` 异步填充自动触发 UI 刷新；类型判定仅看扩展名 |
 | `Models/FileTreeLoader.swift` | 单层目录枚举、过滤、排序 | 预取 `isDirectoryKey` 避免逐项 `stat`；文件夹优先 + 大小写不敏感排序；跳过 `.git`、`node_modules`、隐藏目录等 |
+| `Models/TreeNavigation.swift` | 纯函数：可见行扁平化、↑↓ 选择步进 | 不依赖 SwiftUI / 文件系统；展开语义与钳制边界由单测覆盖 |
 | `Models/FolderWatcher.swift` | FSEvents 递归监听 + 0.5s 去抖 | C 回调经 `Unmanaged` 圈主线程；事件批量合并后一次回调 |
 | `Models/BookmarkStore.swift` | 最后目录 / 最近目录持久化 | security-scoped bookmark；首次启动从旧路径键迁移；失效条目自动丢弃 |
 | `Models/DocumentLoader.swift` | 读文件 + 编码识别 | UTF-16(BOM) → UTF-8 → GB18030 → Latin-1 兜底；`mappedIfSafe` 读大文件 |
 | `Features/Sidebar/SidebarView.swift` | 递归树行 | 展开状态本地 `@State` 种子化自全局集合，规避 DisclosureGroup 与 `@Published` 的重入环 |
-| `Features/Reader/ReaderView.swift` | 阅读区、查找条、导航策略、缩放 | WebView 单例；`updateNSView` 对同 (url, refresh) 去重；generation token 丢弃乱序装载；外链交浏览器、`.md` 链接应用内跳转；Web 内容进程崩溃后重放最后一页 |
+| `Features/Reader/ReaderView.swift` | 阅读区、查找条、导航策略、缩放 | WebView 单例；`updateNSView` 对同 (url, refresh) 去重；generation token 丢弃乱序装载；外链交浏览器、`.md` 链接应用内跳转；Web 内容进程崩溃后重放最后一页；`WKContentRuleList` 阻断 http(s) 子资源（离线加固） |
 | `Features/Reader/MarkdownRenderer.swift` | 组装完整 HTML + 页面内 JS | 模板一次组装；Markdown 以 JSON payload 注入（转义 `</`、U+2028/2029）；mermaid 是文档级按需注入的 user script |
-| `Features/Outline/OutlineView.swift` | 大纲面板 | 点击经 `evaluateJavaScript` 调 `scrollIntoView` |
+| `Features/Outline/OutlineView.swift` | 文章目录（阅读区左侧栏） | 滚动 spy 经 `mrActive` 消息处理器高亮当前章节；点击 `scrollIntoView`；收起按钮 + 可见性持久化（`MR.tocVisible`） |
 | `Features/WelcomeScreen.swift` | 空状态 + 品牌 mark | `MadLogo` 同时是 Dock 图标兜底（无 `actool` 时） |
 
 ---
@@ -338,7 +339,8 @@ flowchart TB
 - `marked` 抛错 → 页面回退为纯文本显示，永不留白。
 - mermaid 单个图语法错误 → 由 mermaid 渲染错误图占位，不影响其余内容。
 - mermaid 未注入（资源缺失）→ 图块保持为普通代码块，优雅降级。
-- 每次导航安装 user script 都会执行它，所以**普通文档绝不携带 3.4MB mermaid**：`needsMermaid` 用正则识别 fenced block（支持 `>` 引用与缩进），只有需要时安装。
+- 每次导航安装 user script 都会执行它，所以**普通文档绝不携带 3.4MB mermaid**：`needsMermaid` 用正则识别 fenced block（支持引用、缩进与列表标记），只有需要时安装。
+- **网络加固**：`WKContentRuleList` 阻断所有 http(s) 子资源（远程图片 / 样式 / 脚本 / 字体 / 媒体），文档无法发起外联；点击外链仍经导航代理交给系统浏览器。"完全离线"从文案承诺变成运行时不变量。
 
 ---
 
@@ -388,7 +390,7 @@ sequenceDiagram
     Note over D: 查找只操作文本节点，不重解析 DOM——mermaid SVG 不受影响
 ```
 
-- **大纲**：页面加载后 JS 收集 h1–h4（赋 id），`ReaderCoordinator.emitOutline()` 拉取 JSON → `AppState.outline` → inspector 列表；点击通过 `scrollIntoView` 定位。
+- **目录**：页面加载后 JS 收集 h1–h4（赋 id），`ReaderCoordinator.emitOutline()` 拉取 JSON → `AppState.outline` → 左侧目录列；页面滚动时 JS 以 rAF 节流上报视口顶部章节，经 `mrActive` WKScriptMessageHandler 回传 → `AppState.activeOutlineID` 高亮；点击通过 `scrollIntoView` 定位。标题 ≤1 个或用户折叠时目录列隐藏（与 mad-for-web 的 toc-empty / toc-collapsed 规则一致）。
 - **缩放**：⌘+ / ⌘- / ⌘0 调 `WKWebView.pageZoom`（0.7–2.5，一步 0.1），状态挂在 WebView 上，切文档不丢。
 
 ---
@@ -452,17 +454,23 @@ stateDiagram-v2
 flowchart LR
     SRC[Swift 源码 13 个文件] -->|swiftc -target arm64-apple-macos14| BIN[build/MadReader]
     RES[Resources .js / .css] --> APP
+    VER[Config/Version.xcconfig] -->|版本号单源| PLIST
     PLIST[Info.plist 占位符替换] --> APP
-    ASSETS[Assets.xcassets] -.->|actool 可用时| APP
+    ASSETS[Assets.xcassets<br/>AppIcon 全尺寸] -.->|actool --app-icon 可用时| APP
     BIN --> APP[build/MadReader.app]
-    APP -->|hdiutil UDZO| DMG[MadReader.dmg<br/>直接分发]
+    APP -->|hdiutil UDZO + ad-hoc 重签| DMG[MadReader.dmg<br/>本机 / 内测分发]
+    APP -->|make notarize：Developer ID + notarytool + staple| NDMG[已公证 .dmg<br/>对外直发]
     APP -->|codesign + productbuild| PKG[MadReader-mas.pkg<br/>Transporter 上传]
     PKG --> ASC[App Store Connect]
 ```
 
 - 优先使用 CLT 的 macOS 15.2 SDK：CLT 新版 SDK 的 SwiftUI 宏属性包装器依赖 `SwiftUIMacros` 插件，而纯 CLT 环境不带该插件；完整 Xcode 环境自动走默认 SDK。
+- 版本号单一来源：`Config/Version.xcconfig`。Makefile 读取后替换 Info.plist 占位符；XcodeGen 经 `configFiles` 共用同一文件。
+- AppIcon 全部尺寸由 `Scripts/GenerateAppIcon.swift` 以矢量重绘（`make icon`，几何与 `MadLogo` 一致），构建时经 `actool --app-icon` 编入 `Assets.car`。
 - `make gen`（XcodeGen）仅用于在 Xcode 中编辑，不参与产物构建。
-- `.dmg` 目标在打包前做 ad-hoc 重签，规避 Apple Silicon 上未签名分发包"已损坏"的 Gatekeeper 提示。
+- `.dmg` 目标在打包前做 ad-hoc 重签，规避 Apple Silicon 上未签名分发包"已损坏"的 Gatekeeper 提示；仅适合本机 / 内测。
+- `make notarize`（可选直发渠道）：Developer ID 签名（hardened runtime）→ notarytool 公证并 staple App 与 dmg；凭据经 `xcrun notarytool store-credentials` 存入钥匙串（见 APP_STORE_CN §7）。
+- Release workflow（`.github/workflows/release.yml`）：推送 `v*` tag → `make ci` → `make dmg` → 自动附加到 GitHub Release；当前产物为 ad-hoc 版本，对外发布前改为接入证书 Secrets 或本地 `make notarize`。
 
 ---
 
@@ -470,17 +478,22 @@ flowchart LR
 
 | 设施 | 内容 |
 |---|---|
-| 单元测试 `make test` | 纯 `swiftc` 编译 `Tests/main.swift` + 4 个无 UI 依赖的源文件，断言：编码识别（UTF-8/BOM/UTF-16/GB18030）、Markdown 扩展名判定、目录过滤与排序、mermaid 块识别、HTML payload 转义安全 |
-| CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner）：`make build` + `make test`，push / PR 触发 |
-| 发布目标 `make dmg` / `make mas` | 见 [APP_STORE_CN.md](../APP_STORE_CN.md) |
+| 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 6 个按模块拆分的套件（FileNode / FileTreeLoader / TreeNavigation / DocumentLoader / BookmarkStore / MarkdownRenderer），链接 6 个无 UI 依赖的源文件。覆盖：编码识别（UTF-8/BOM/UTF-16/GB18030/Latin-1 兜底）、路径与类型判定、目录枚举/过滤/排序、树扁平化与 ↑↓ 选择步进、书签往返与损坏数据、mermaid 块识别（引用/列表/CRLF）、HTML payload 转义、页面 JS 模板契约钩子 |
+| 资产一致性 `make icon-check` | 重新生成 AppIcon，与仓库比对文件集、像素尺寸与 `Contents.json`（不比 PNG 字节，避免跨 macOS 版本抖动；本地字节级验证用 `make icon && git diff`） |
+| CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner，只读权限，push / PR / 手动触发）：`make build` → `make test` → `make icon-check` |
+| Release `.github/workflows/release.yml` | 推送 `v*` tag：`make ci` → `make dmg` → 附加到 GitHub Release |
+| 发布目标 `make dmg` / `make notarize` / `make mas` | 见 [APP_STORE_CN.md](../APP_STORE_CN.md) |
 
 ---
 
 ## 15. 修改指南
 
 - **新增渲染能力**：优先改 `MarkdownRenderer` 模板里的页面 JS；大体积库走"文档级条件注入"模式（参考 mermaid），不要内联进每个页面。
+- **动 WebView 网络配置**：`WKContentRuleList` 必须保持阻断 http(s) 子资源——「完全离线」是产品承诺，外链只能经导航代理交给系统浏览器。
 - **新增文件类型**：同步修改 `FileNode.isMarkdownPath`、`Info.plist` 的 UTType 声明、`FileTreeLoader` 的过滤逻辑。
 - **动 `WebViewHost.updateNSView`**：保留 `(url, refresh)` 去重与 generation 校验，否则会出现滚动位置重置 / 快速切换串台。
 - **动文件树**：任何新状态都要考虑 FSEvents 全量重枚举后的恢复（同 URL 节点复用、展开集合、选中项）。
 - **动沙盒路径**：禁止引入绝对路径直接访问，一律走书签 + 安全作用域。
+- **新增/修改测试**：在 `Tests/<Module>Tests.swift` 中加套件，并在 `Tests/main.swift` 注册；断言统一走 `TestRunner`。
+- **改动品牌图形**：跑 `make icon` 重新生成 AppIcon，再 `make icon-check` 确认无漂移。
 - **提交前**：`make ci`（build + test）必须通过。

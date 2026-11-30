@@ -8,12 +8,12 @@
 
 - **目录即书库** — ⌘O 选目录、拖放到窗口 / Dock 图标、`open -a` 打开；只索引 `.md / .markdown / .mdown / .mkd`，记住最近目录并在启动时恢复。
 - **懒加载文件树** — 后台枚举、展开才读取，过滤 `.git` / `node_modules` 等噪音目录；几万个文件不卡。
-- **秒开离线渲染** — WKWebView 单例复用 + 本地 marked.js / highlight.js，零网络请求、零第三方依赖。
+- **秒开离线渲染** — WKWebView 单例复用 + 本地 marked.js / highlight.js，零第三方依赖；文档内的远程资源被 `WKContentRuleList` 阻断，外链点击仍交浏览器。
 - **Mermaid 图** — 只对含 `mermaid` 代码块的文档注入运行时（3.4MB 大库不拖累普通文档），流程图 / 时序图离线渲染，跟随系统明暗主题重绘。
 - **自动刷新** — FSEvents 监听目录：`git pull`、增删文件自动更新文件树；当前文件被外部修改才重读，不打断滚动位置（⌘R 手动全量刷新）。
 - **编码宽容** — 自动识别 UTF-8（含 BOM）/ UTF-16 / GB18030，老仓库里的非 UTF-8 文档也能直接打开。
 - **页内查找 ⌘F** — 实时高亮全部匹配、n/N 计数、↑↓ / Enter 循环跳转、Esc 关闭。
-- **大纲面板 ⇧⌘T** — 提取 h1–h4 标题，点击锚点直达。
+- **文章目录 ⇧⌘T** — 目录固定在阅读区左侧（布局与 mad-for-web 一致），滚动时高亮当前章节，点击直达；折叠状态跨启动记忆。
 - **键盘流** — ↑↓ 切换文件、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。
 - **双发行形态，同一二进制** — 直接分发 `.dmg`（非沙盒）与 App Store 沙盒版由签名时的 entitlements 决定；沙盒下用 security-scoped bookmark 持久化目录访问权。
 
@@ -32,8 +32,13 @@ make mas    # 签名 + 打 Mac App Store .pkg（见 APP_STORE_CN.md）
 |---|---|
 | `make build` | swiftc 直编为 `build/MadReader.app` |
 | `make gen` | 可选：用 XcodeGen 生成 `.xcodeproj`（需 `brew install xcodegen`） |
+| `make icon` | 从矢量 mark 重新生成 AppIcon 全部尺寸 |
+| `make icon-check` | 校验仓库内 AppIcon 与生成脚本一致（CI 同款门禁） |
+| `make notarize` | Developer ID 签名 + 公证 + staple 的直发 dmg（见 APP_STORE_CN.md §7） |
 | `make ci` | build + test，与 CI 一致 |
 | `make clean` | 清理构建产物 |
+
+版本号唯一来源是 `Config/Version.xcconfig`（Makefile 与 XcodeGen 共用）。
 
 ## 架构
 
@@ -45,7 +50,7 @@ flowchart TB
         Welcome[WelcomeScreen]
         Sidebar[SidebarView 文件树]
         Reader[ReaderView 阅读区]
-        Outline[OutlinePanel 大纲]
+        Outline[OutlinePanel 文章目录]
     end
     subgraph STATE["状态层 · MainActor"]
         AppState[AppState · 单一数据源]
@@ -92,13 +97,16 @@ mad-for-mac/
 │   ├── Models/         # 文件节点、树加载、FSEvents、书签、文档读取（编码识别）
 │   ├── Features/       # Sidebar / Reader / Outline / WelcomeScreen
 │   └── Resources/      # marked.js / highlight.js / mermaid.js / page.css
-├── Tests/              # 单元测试（make test，纯 swiftc）
+├── Tests/              # 单元测试（harness + 按模块拆分的套件，纯 swiftc）
+├── Scripts/            # GenerateAppIcon.swift（make icon）
+├── Config/             # Version.xcconfig：版本号单一来源
 ├── docs/               # ARCHITECTURE.md 架构图解
 ├── archive/            # 旧项目归档
-├── .github/workflows/  # CI：build + test
-├── Makefile            # build / run / test / dmg / mas
+├── .github/workflows/  # CI：build + test + icon-check；Release：v* tag → dmg
+├── Makefile            # build / run / test / icon / dmg / mas
 ├── project.yml         # XcodeGen 工程定义（可选）
 ├── MadReader.entitlements
+├── LICENSE             # MIT
 └── APP_STORE_CN.md     # 中国区上架手册
 ```
 
@@ -106,7 +114,7 @@ mad-for-mac/
 
 - 切走再切回同一文件会回到顶部（阅读位置记忆未实现）。
 - 只有单文档页内查找 ⌘F，不做全库搜索。
-- 无 `actool` 的环境（纯 CLT）跳过 `Assets.car`，Dock 图标用代码绘制的矢量 mark 兜底。
+- 正式 AppIcon 已内置（`make icon` 从矢量 mark 重生成全部尺寸）；无 `actool` 的纯 CLT 环境会跳过 `Assets.car`，Dock 图标退回代码绘制的矢量 mark。
 
 范围上刻意保持精简：不做编辑、同步 / 云、插件系统。
 

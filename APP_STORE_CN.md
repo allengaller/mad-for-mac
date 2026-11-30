@@ -42,7 +42,7 @@ flowchart LR
    - **Bundle ID：`com.madreader.app`（必须完全一致）**
    - 平台生成的公钥 + 签名 MD5（用正式签名的包校验）
 4. 管局审核 1-4 周
-5. 备注：MadReader 完全离线，可主张豁免，但实操中新 App 基本都要求备案号，建议直接办理；备案域名同时用于托管隐私政策页面（见第 5 节）
+5. 备注：MadReader 完全离线（渲染器阻断 http(s) 子资源），可主张豁免，但实操中新 App 基本都要求备案号，建议直接办理；备案域名同时用于托管隐私政策页面（见第 5 节）
 
 ## 3. 证书与描述文件（30 分钟）
 
@@ -73,7 +73,7 @@ make mas \
 1. https://appstoreconnect.apple.com → 我的 App → 新建
    - 名称：MadReader（中国区抢注严重，**尽早占名**）；Bundle ID `com.madreader.app`；SKU `madreader`；语言：简体中文
 2. 必填项
-   - 截图 ≥1 张 1280×800 或 1440×900（建议：阅读页、大纲面板、查找条、欢迎页）
+   - 截图 ≥1 张 1280×800 或 1440×900（建议：阅读页（含左侧文章目录）、查找条、欢迎页、拖放）
    - 描述 / 关键词 / 分类=效率 / 年龄分级 4+
    - **隐私政策 URL**（放备案域名；本 App 不收集任何数据）
    - App 隐私标签：**不收集数据**
@@ -90,6 +90,31 @@ make mas \
 - [ ] 拖拽文件夹到 Dock 图标 / 欢迎页拖放
 - [ ] 截图与实际功能一致；无空占位功能
 - [ ] App 名称与备案名称一致
+
+## 7. 直发渠道：Developer ID 签名与公证（可选）
+
+不走 App Store、从官网 / 网盘直接分发时，`make dmg` 的 ad-hoc 签名只够本机与内测——其他 Mac 首次打开会被 Gatekeeper 拦截。正式直发需要 Developer ID 证书 + 公证。
+
+一次性准备：
+
+1. https://developer.apple.com/account → Certificates 创建 **Developer ID Application** 证书并导入钥匙串
+2. 在 appleid.apple.com 生成 App 专用密码后，把公证凭据存入钥匙串：
+
+```bash
+xcrun notarytool store-credentials madreader-notary \
+  --apple-id "你的 Apple ID" --team-id "TEAMID" --password "App 专用密码"
+```
+
+打包与公证（App 与 dmg 均签名、公证并 staple）：
+
+```bash
+make notarize DEVID_SIGN="Developer ID Application: 你的名字 (TEAMID)"
+# 产物：build/MadReader.dmg
+```
+
+> 公证要求 hardened runtime（`make notarize` 已带 `--options runtime`）；`notarytool --wait` 会自动轮询结果（通常几分钟）。
+
+CI 侧 `.github/workflows/release.yml` 会在推送 `v*` tag 时构建并挂出 dmg——当前为 ad-hoc 版本，用于内部发行；对外发布前在本地跑 `make notarize`，或为 CI 配置证书 Secrets。
 
 ---
 
