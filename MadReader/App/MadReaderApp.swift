@@ -27,6 +27,10 @@ struct MadReaderApp: App {
                 .keyboardShortcut("o", modifiers: .command)
         }
         CommandGroup(after: .newItem) {
+            Button("快速打开…") { state.toggleQuickOpen() }
+                .keyboardShortcut("p", modifiers: .command)
+                .disabled(state.rootFolder == nil)
+            Divider()
             Menu("最近打开") {
                 if state.recentFolders.isEmpty {
                     Text("无").foregroundStyle(.secondary)
@@ -75,6 +79,47 @@ struct MadReaderApp: App {
                 .keyboardShortcut("-", modifiers: .command)
             Button("实际大小") { ReaderCoordinator.shared.resetZoom() }
                 .keyboardShortcut("0", modifiers: .command)
+            Divider()
+            Button("打印…") { ReaderCoordinator.shared.printDocument() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(state.selectedFile == nil)
+            Button("导出 PDF…") { exportPDF() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(state.selectedFile == nil)
+            Divider()
+            Button("在 Finder 中显示") { revealCurrentFile() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(state.selectedFile == nil)
+            Button("复制文件路径") { copyCurrentPath() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(state.selectedFile == nil)
+            Divider()
+            Menu("阅读偏好") {
+                Button("增大字号") {
+                    state.appearance = state.appearance.adjustingFontSize(by: 1)
+                }
+                Button("减小字号") {
+                    state.appearance = state.appearance.adjustingFontSize(by: -1)
+                }
+                Button("默认字号") {
+                    state.appearance.fontSize = ReaderAppearance.defaultFontSize
+                }
+                Divider()
+                Button("加宽版心") {
+                    state.appearance = state.appearance.adjustingPageWidth(by: 60)
+                }
+                Button("收窄版心") {
+                    state.appearance = state.appearance.adjustingPageWidth(by: -60)
+                }
+                Button("默认版心") {
+                    state.appearance.pageWidth = ReaderAppearance.defaultPageWidth
+                }
+                Divider()
+                Toggle("米黄主题", isOn: Binding(
+                    get: { state.appearance.sepia },
+                    set: { state.appearance.sepia = $0 }
+                ))
+            }
         }
     }
 
@@ -108,5 +153,23 @@ struct MadReaderApp: App {
     private func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
         NSApp.windows.first?.makeKeyAndOrderFront(nil)
+    }
+
+    private func exportPDF() {
+        guard let file = state.selectedFile else { return }
+        let name = file.url.deletingPathExtension().lastPathComponent + ".pdf"
+        ReaderCoordinator.shared.exportPDF(suggestedName: name)
+    }
+
+    private func revealCurrentFile() {
+        guard let url = state.selectedFile?.url else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private func copyCurrentPath() {
+        guard let url = state.selectedFile?.url else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(url.path, forType: .string)
     }
 }

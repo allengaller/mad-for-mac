@@ -1,26 +1,79 @@
 import SwiftUI
 
 /// The file tree sidebar. The root folder is shown as a top-level disclosure
-/// group; subfolders nest recursively and load their children lazily.
+/// group; subfolders nest recursively and load their children lazily. A
+/// filename filter at the top switches the list into flat results mode over
+/// the currently loaded tree.
 struct SidebarView: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        // Selection goes through AppState.select so history and recents are
-        // recorded; a plain $selectedFile binding would bypass both.
-        List(selection: Binding<FileNode?>(
-            get: { state.selectedFile },
-            set: { if let node = $0 { state.select(node) } }
-        )) {
-            if let root = state.rootNode {
-                NodeRow(node: root, isRoot: true, depth: 0)
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .foregroundStyle(.secondary)
+                TextField("过滤文件…", text: $state.sidebarFilter)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                if !state.sidebarFilter.isEmpty {
+                    Button {
+                        state.sidebarFilter = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+
+            Divider()
+
+            // Selection goes through AppState.select so history and recents
+            // are recorded; a plain $selectedFile binding would bypass both.
+            List(selection: Binding<FileNode?>(
+                get: { state.selectedFile },
+                set: { if let node = $0 { state.select(node) } }
+            )) {
+                if let root = state.rootNode {
+                    if state.sidebarFilter.trimmingCharacters(in: .whitespaces).isEmpty {
+                        NodeRow(node: root, isRoot: true, depth: 0)
+                    } else {
+                        filterResults(root)
+                    }
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                }
+            }
+            .listStyle(.sidebar)
+        }
+    }
+
+    @ViewBuilder
+    private func filterResults(_ root: FileNode) -> some View {
+        let matches = TreeNavigation.loadedMarkdownFiles(root: root,
+                                                         matching: state.sidebarFilter)
+        if matches.isEmpty {
+            Text("无匹配文件")
+                .foregroundStyle(.secondary)
+                .listRowSeparator(.hidden)
+        } else {
+            ForEach(matches, id: \.url) { node in
+                Label {
+                    Text(node.name).lineLimit(1)
+                } icon: {
+                    Image(systemName: "doc.text")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.system(size: 13))
+                .tag(node)
+                .listRowSeparator(.hidden)
+                .help(node.url.path)
             }
         }
-        .listStyle(.sidebar)
     }
 }
 

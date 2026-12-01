@@ -22,30 +22,43 @@ enum MarkdownRenderer {
     /// Produce a full HTML string for the given Markdown `source`.
     /// `baseURL` lets relative images/links resolve against the file;
     /// `initialScroll` restores the saved reading position; `pageKey` tags
-    /// scroll reports so stale pages cannot overwrite newer positions.
+    /// scroll reports so stale pages cannot overwrite newer positions;
+    /// `frontmatter` renders as a collapsed metadata card; `appearanceCSS`
+    /// carries typography/theme overrides.
     static func render(source: String, baseURL: URL? = nil,
                        initialScroll: Double = 0,
-                       pageKey: String = "") -> String {
-        // Embed the markdown as a JSON string (JSON string literals are valid
-        // JS). Escaping "</" afterwards is JSON-legal ("\/"), so the payload
-        // can never break out of the <script> element, and the decoded source
-        // is byte-identical — closing HTML tags in the doc survive untouched
-        // (the old blanket "</"-escape visibly corrupted them).
-        var json = String(data: (try? JSONEncoder().encode(source)) ?? Data(), encoding: .utf8) ?? "\"\""
+                       pageKey: String = "",
+                       frontmatter: String? = nil,
+                       appearanceCSS: String = "") -> String {
+        let sourceJSON = jsonLiteral(source)
+        let keyJSON = jsonLiteral(pageKey)
+        let metaJSON = frontmatter.map(jsonLiteral) ?? "null"
+        let scroll = initialScroll.isFinite && initialScroll > 0 ? initialScroll : 0
+        let payload = """
+        <script>window.__mdSource = \(sourceJSON); window.__mrInitialScroll = \(scroll); window.__mrPageKey = \(keyJSON); window.__mrFrontmatter = \(metaJSON);</script>
+        """
+        // Inject payload right after the content div (the rendering script
+        // below reads window.__mdSource), and the appearance CSS where the
+        // template left a placeholder.
+        var html = template.replacingOccurrences(of: "<div id=\"content\"></div>",
+                                                 with: "<div id=\"content\"></div>\n" + payload)
+        html = html.replacingOccurrences(
+            of: "<style id=\"mr-appearance\"></style>",
+            with: "<style id=\"mr-appearance\">\(appearanceCSS)</style>")
+        return html
+    }
+
+    /// JSON string literal that is also a safe inline-script payload. JSON
+    /// escaping keeps `</` and U+2028/2029 out of the <script> element while
+    /// staying byte-identical after decoding, so document text survives intact.
+    private static func jsonLiteral(_ value: String) -> String {
+        var json = String(data: (try? JSONEncoder().encode(value)) ?? Data(),
+                          encoding: .utf8) ?? "\"\""
         json = json
             .replacingOccurrences(of: "</", with: "<\\/")
             .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
             .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        let keyJSON = String(data: (try? JSONEncoder().encode(pageKey)) ?? Data(),
-                             encoding: .utf8) ?? "\"\""
-        let scroll = initialScroll.isFinite && initialScroll > 0 ? initialScroll : 0
-        let payload = """
-        <script>window.__mdSource = \(json); window.__mrInitialScroll = \(scroll); window.__mrPageKey = \(keyJSON);</script>
-        """
-        // Inject payload right after the content div (the rendering script
-        // below reads window.__mdSource).
-        return template.replacingOccurrences(of: "<div id=\"content\"></div>",
-                                             with: "<div id=\"content\"></div>\n" + payload)
+        return json
     }
 
     /// Whether the Markdown has at least one fenced ```mermaid block (also
@@ -93,7 +106,12 @@ enum MarkdownRenderer {
         #content img { cursor: zoom-in; }
         .mr-lightbox { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.85); z-index: 9999; cursor: zoom-out; }
         .mr-lightbox img { max-width: 92vw; max-height: 92vh; border-radius: 6px; box-shadow: 0 10px 40px rgba(0,0,0,.5); }
+        /* Collapsed YAML frontmatter card. */
+        .mr-frontmatter { margin: 0 0 1.4em; padding: 8px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--table-stripe); font-size: 0.9em; }
+        .mr-frontmatter summary { cursor: pointer; color: var(--fg-muted); }
+        .mr-frontmatter pre { margin: 8px 0 0; padding: 0; background: transparent; border: none; font-size: 0.92em; }
         </style>
+        <style id="mr-appearance"></style>
         <script>\(marked)</script>
         <script>\(hljs)</script>
         </head>
@@ -116,6 +134,18 @@ enum MarkdownRenderer {
           } catch (e) {
             content.textContent = src;
             return;
+          }
+          // YAML frontmatter: collapsed metadata card instead of raw text.
+          if (window.__mrFrontmatter) {
+            var metaDetails = document.createElement('details');
+            metaDetails.className = 'mr-frontmatter';
+            var metaSummary = document.createElement('summary');
+            metaSummary.textContent = '元信息';
+            var metaPre = document.createElement('pre');
+            metaPre.textContent = window.__mrFrontmatter;
+            metaDetails.appendChild(metaSummary);
+            metaDetails.appendChild(metaPre);
+            content.insertBefore(metaDetails, content.firstChild);
           }
           // Mermaid: swap each ```mermaid block for a host div carrying the
           // original source (kept in data-src for live theme re-renders).

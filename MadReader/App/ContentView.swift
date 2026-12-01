@@ -18,6 +18,14 @@ struct ContentView: View {
             // with the same vector mark the welcome screen shows.
             NSApp.applicationIconImage = MadLogo.appIconImage()
         }
+        .overlay(alignment: .top) {
+            if state.isQuickOpenVisible {
+                QuickOpenPanel()
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: state.isQuickOpenVisible)
     }
 
     @ViewBuilder

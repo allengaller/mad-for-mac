@@ -22,16 +22,23 @@
 - WebView 获焦时 ↑↓ 被网页吞掉 → App 级按键监听（文本编辑状态自动放行）
 - 外部打开事件产生重复窗口、Windows 抢用同一 WebView → 单窗口 `Window` 场景
 
-## 迭代 2 · 体验增强（下一步，按使用频率挑选）
+## 迭代 2 · 已完成（2026-12）
 
-- 快速打开 ⌘P：目录内 md 全量索引 + fuzzy 过滤
-- 侧栏文件名过滤框（仅影响显示，不改展开状态）
-- 打印 / 导出 PDF：`WKWebView.createPDF` + `NSSavePanel`
-- 排版偏好：字号 / 行宽 / sepia 主题（`page.css` 抽 CSS 变量后按偏好注入）
-- frontmatter 折叠为元信息卡（或默认隐藏）
-- ⌘⇧O 在 Finder 中显示当前文件；复制当前文件路径
+| # | 功能 | 状态 | 实现要点 |
+|---|---|---|---|
+| 1 | 快速打开 ⌘P | ✅ | `QuickOpenIndex` 后台目录索引 + `FuzzyMatcher`；点击/回车直达，不改变根目录 |
+| 2 | 侧栏文件名过滤 | ✅ | 过滤态平铺已加载树中的匹配文档（`TreeNavigation.loadedMarkdownFiles`） |
+| 3 | 打印 / 导出 PDF | ✅ | `WKWebView.printOperation` / `createPDF` + 保存面板 |
+| 4 | 排版偏好 | ✅ | `ReaderAppearance`（字号/版心/米黄主题）持久化 + CSS 注入，改动即重载保位 |
+| 5 | frontmatter 元信息卡 | ✅ | `Frontmatter.split` 剥离 YAML，页面渲染折叠 `<details>` 卡片 |
+| 6 | Finder 显示 / 复制路径 | ✅ | ⇧⌘O / ⌥⌘C |
 
-## 迭代 3 · 重新评估
+回归过程中顺带修复：
+
+- 快速打开的根目录包含判断受 `/tmp → /private/tmp` 符号链接影响，误触发重设根目录 → 统一解析符号链接后比较
+- 快速打开面板输入焦点易被侧栏过滤框抢占；补 `.task` 聚焦延迟与 Return/Esc 的 AppKit 默认/取消动作兜底
+
+## 迭代 3 · 下一步（按需挑做）
 
 - 全库全文搜索：后台扫描 + 结果列表，点击复用现有跳转链路
 - `[[wiki 双链]]`：文件名索引解析，与最近文件共用索引层

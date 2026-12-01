@@ -45,4 +45,12 @@ func runTreeNavigationTests(_ t: TestRunner) {
     t.equal(TreeNavigation.preferredEntry(in: [node("/r/README.markdown", .markdown)])?.name,
             "README.markdown", "任意 markdown 扩展名的 README 均命中")
     t.equal(TreeNavigation.preferredEntry(in: [docs]), nil, "没有文档时返回 nil")
+
+    t.begin("TreeNavigation.loadedMarkdownFiles")
+    t.equal(TreeNavigation.loadedMarkdownFiles(root: root, matching: "").map(\.name),
+            ["b.md", "a.md"], "空查询返回全部已加载文档（深度优先）")
+    t.equal(TreeNavigation.loadedMarkdownFiles(root: root, matching: "A").map(\.name),
+            ["a.md"], "大小写不敏感文件名过滤")
+    t.equal(TreeNavigation.loadedMarkdownFiles(root: root, matching: "zzz").count, 0,
+            "无匹配返回空")
 }

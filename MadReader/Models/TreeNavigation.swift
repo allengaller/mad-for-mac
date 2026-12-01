@@ -30,6 +30,26 @@ enum TreeNavigation {
         return min(max(current + delta, 0), count - 1)
     }
 
+    /// Markdown files among the currently loaded subtree whose filename
+    /// contains `query` (case-insensitive). Empty query returns all of them.
+    /// Traversal order is preserved so results follow the tree's sort order.
+    static func loadedMarkdownFiles(root: FileNode, matching query: String) -> [FileNode] {
+        let needle = query.lowercased()
+        var out: [FileNode] = []
+        func walk(_ node: FileNode) {
+            for child in node.children ?? [] {
+                if child.isFolder {
+                    walk(child)
+                } else if child.kind == .markdown,
+                          needle.isEmpty || child.name.lowercased().contains(needle) {
+                    out.append(child)
+                }
+            }
+        }
+        walk(root)
+        return out
+    }
+
     /// Entry document to auto-select after opening a folder: README first,
     /// then index, then whatever markdown comes first (folders skipped).
     static func preferredEntry(in nodes: [FileNode]) -> FileNode? {

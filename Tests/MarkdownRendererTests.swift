@@ -45,4 +45,15 @@ func runMarkdownRendererTests(_ t: TestRunner) {
     let clamped = MarkdownRenderer.render(source: "x", baseURL: nil,
                                           initialScroll: -3, pageKey: "")
     t.check(clamped.contains("window.__mrInitialScroll = 0.0"), "负值钳制为 0")
+
+    t.begin("MarkdownRenderer.render（迭代 2 注入）")
+    let themed = MarkdownRenderer.render(source: "x", baseURL: nil,
+                                         frontmatter: "title: T",
+                                         appearanceCSS: "body{font-size:18px}")
+    t.check(themed.contains("window.__mrFrontmatter = \"title: T\""), "frontmatter 元数据注入")
+    t.check(themed.contains("<style id=\"mr-appearance\">body{font-size:18px}</style>"),
+            "排版 CSS 注入占位符")
+    let noMeta = MarkdownRenderer.render(source: "x", baseURL: nil)
+    t.check(noMeta.contains("window.__mrFrontmatter = null"), "无元数据注入 null")
+    t.check(noMeta.contains("mr-frontmatter"), "元信息卡片样式存在")
 }

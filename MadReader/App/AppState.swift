@@ -61,6 +61,24 @@ final class AppState: ObservableObject {
     /// by the rendered page); nil above the first heading.
     @Published var activeOutlineID: String?
 
+    /// Reader typography preferences; any change reloads the open page so the
+    /// injected CSS takes effect (the reading position is preserved).
+    @Published var appearance: ReaderAppearance = ReaderAppearance.load() {
+        didSet {
+            appearance.save()
+            refreshToken += 1
+        }
+    }
+
+    /// ⌘P quick-open palette state and the folder-wide markdown index.
+    @Published var isQuickOpenVisible = false
+    @Published private(set) var quickOpenEntries: [QuickOpenEntry] = []
+    @Published private(set) var isQuickOpenIndexing = false
+    private var quickOpenRoot: URL?
+
+    /// Sidebar filename filter; empty means tree mode.
+    @Published var sidebarFilter = ""
+
     /// Back/forward history as (folder, file) pairs. `isTimeTraveling`
     /// suppresses recording while a history entry is re-applied.
     private struct NavLocation: Equatable {
@@ -135,6 +153,9 @@ final class AppState: ObservableObject {
     }
 
     private func openRoot(_ url: URL?) {
+        quickOpenEntries = []
+        quickOpenRoot = nil
+        sidebarFilter = ""
         guard let url else {
             watcher.stop()
             accessedURL?.stopAccessingSecurityScopedResource()
@@ -179,6 +200,7 @@ final class AppState: ObservableObject {
     func refresh() {
         guard rootNode != nil else { return }
         reloadLoadedFolders()
+        quickOpenRoot = nil  // rebuilt lazily on the next ⌘P
         refreshToken += 1
     }
 
@@ -283,6 +305,61 @@ final class AppState: ObservableObject {
     private func updateHistoryFlags() {
         canGoBack = !backStack.isEmpty
         canGoForward = !forwardStack.isEmpty
+    }
+
+    // MARK: - Quick open (⌘P)
+
+    func toggleQuickOpen() {
+        guard rootFolder != nil else { return }
+        if isQuickOpenVisible {
+            isQuickOpenVisible = false
+            return
+        }
+        isQuickOpenVisible = true
+        ensureQuickOpenIndex()
+    }
+
+    func closeQuickOpen() {
+        isQuickOpenVisible = false
+    }
+
+    func openQuickOpen(_ entry: QuickOpenEntry) {
+        isQuickOpenVisible = false
+        // Quick open picks a document inside the CURRENT folder — don't
+        // re-root the sidebar to the file's parent like an external open.
+        if isInsideRoot(entry.url) {
+            select(FileNode(url: entry.url))
+        } else {
+            openFile(entry.url)
+        }
+    }
+
+    /// Path-containment check that resolves symlinks (`/tmp` → `/private/tmp`)
+    /// and standardizes both sides before comparing.
+    private func isInsideRoot(_ url: URL) -> Bool {
+        guard let root = rootFolder else { return false }
+        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        return path.hasPrefix(rootPath)
+    }
+
+    /// Build the folder-wide markdown index in the background (once per root;
+    /// rebuilt after ⌘R or a tree refresh).
+    func ensureQuickOpenIndex() {
+        guard let root = rootFolder, quickOpenRoot != root, !isQuickOpenIndexing else {
+            return
+        }
+        isQuickOpenIndexing = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let entries = QuickOpenIndex.build(root: root)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isQuickOpenIndexing = false
+                guard self.rootFolder == root else { return }
+                self.quickOpenEntries = entries
+                self.quickOpenRoot = root
+            }
+        }
     }
 
     /// Background-load children, then refresh ordering on the main thread.

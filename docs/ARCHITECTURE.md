@@ -93,18 +93,23 @@ flowchart TB
 | 文件 | 职责 | 关键点 |
 |---|---|---|
 | `App/MadReaderApp.swift` | `@main`、菜单命令、外部打开事件路由 | `handlesExternalEvents` 把 Dock/Finder 打开事件收敛到同一窗口；`onOpenURL` 区分目录与 `.md` |
-| `App/AppState.swift` | 当前目录、选中文件、展开集合、扁平列表、大纲、刷新令牌、导航历史、最近文件 | 所有变更在主线程；`rootFolder` 只经 `open(_:)`/`navigate` 写入；所有导航经 `select` / `openFile` / `navigate` 记录历史与最近文件；`loadingURLs` 去重并发载入；FSEvents 只重读"被改动到的当前文件" |
+| `App/AppState.swift` | 当前目录、选中文件、展开集合、扁平列表、大纲、刷新令牌、导航历史、最近文件、快速打开、侧栏过滤、阅读偏好 | 所有变更在主线程；`rootFolder` 只经 `open(_:)`/`navigate` 写入；所有导航经 `select` / `openFile` / `navigate` 记录历史与最近文件；快速打开按解析符号链接后的路径判断是否在当前根内；偏好变更自增 `refreshToken` 触发原地重载 |
 | `App/ContentView.swift` | 根布局：欢迎页 ↔ 侧栏 + 文章目录列 + 阅读区 | 目录列内嵌于 detail、紧贴阅读区左侧（对齐 mad-for-web 的 reader-layout）；仅当大纲 >1 项且偏好开启时出现 |
 | `Models/FileNode.swift` | 树节点（URL 即身份） | `ObservableObject`，`children` 异步填充自动触发 UI 刷新；类型判定仅看扩展名 |
 | `Models/FileTreeLoader.swift` | 单层目录枚举、过滤、排序 | 预取 `isDirectoryKey` 避免逐项 `stat`；文件夹优先 + 大小写不敏感排序；跳过 `.git`、`node_modules`、隐藏目录等 |
-| `Models/TreeNavigation.swift` | 纯函数：可见行扁平化、↑↓ 选择步进、README/index 优先选中 | 不依赖 SwiftUI / 文件系统；展开语义与钳制边界由单测覆盖 |
+| `Models/TreeNavigation.swift` | 纯函数：可见行扁平化、↑↓ 选择步进、README/index 优先选中、侧栏名字过滤 | 不依赖 SwiftUI / 文件系统；展开语义与钳制边界由单测覆盖 |
+| `Models/FuzzyMatcher.swift` | 快速打开的模糊匹配与排序 | 子串优先于子序列，位置/连续/词首加分；纯函数、单测覆盖 |
+| `Models/QuickOpenIndex.swift` | 目录级 Markdown 索引（后台构建） | 复用侧栏 skip 规则；符号链接解析后计算相对路径 |
+| `Models/Frontmatter.swift` | 拆分 YAML frontmatter 与正文 | 支持 CRLF / 空元数据 / EOF 结束标记；原文保留兜底 |
+| `Models/ReaderAppearance.swift` | 字号 / 版心 / 米黄主题偏好 | Codable 持久化 + 钳制；生成注入页面的 CSS（米黄通过覆写调色板变量） |
 | `Models/ReadingPositionStore.swift` | 每篇文档的滚动位置（按路径持久化） | 带时间戳的 LRU 裁剪（200 条上限）；主线程访问 |
 | `Models/RecentFilesStore.swift` | 最近文件（路径列表，最多 8 条） | 去重置顶；读取时过滤已删除文件 |
 | `Features/Reader/LocalFileSchemeHandler.swift` | `madres://` 自定义 scheme 提供当前文档目录下的本地文件 | 前缀校验防目录穿越；替代 `loadHTMLString` 无法授权的 file:// 子资源 |
 | `Models/FolderWatcher.swift` | FSEvents 递归监听 + 0.5s 去抖 | C 回调经 `Unmanaged` 圈主线程；事件批量合并后一次回调 |
 | `Models/BookmarkStore.swift` | 最后目录 / 最近目录持久化 | security-scoped bookmark；首次启动从旧路径键迁移；失效条目自动丢弃 |
 | `Models/DocumentLoader.swift` | 读文件 + 编码识别 | UTF-16(BOM) → UTF-8 → GB18030 → Latin-1 兜底；`mappedIfSafe` 读大文件 |
-| `Features/Sidebar/SidebarView.swift` | 递归树行 | 展开状态本地 `@State` 种子化自全局集合，规避 DisclosureGroup 与 `@Published` 的重入环 |
+| `Features/Sidebar/SidebarView.swift` | 递归树行 + 顶部文件名过滤 | 展开状态本地 `@State` 种子化自全局集合，规避重入环；过滤态平铺已加载树中的匹配文档 |
+| `Features/QuickOpen/QuickOpenView.swift` | ⌘P 快速打开面板 | 模糊列表、↑↓/Enter/Esc（含 AppKit 默认/取消动作兜底）、点击直达 |
 | `Features/Reader/ReaderView.swift` | 阅读区、查找条、导航策略、缩放、阅读位置上报 | WebView 单例；`updateNSView` 对同 (url, refresh) 去重；generation token 丢弃乱序装载；外链交浏览器、`.md` 链接应用内跳转；Web 内容进程崩溃后重放最后一页；`WKContentRuleList` 阻断 http(s) 子资源；页面 origin 用 `madres://`；App 级按键监听把 WebView 内的 ↑↓ 转成切换文件（文本编辑放行） |
 | `Features/Reader/MarkdownRenderer.swift` | 组装完整 HTML + 页面内 JS | 模板一次组装；Markdown 以 JSON payload 注入（转义 `</`、U+2028/2029）；mermaid 是文档级按需注入的 user script |
 | `Features/Outline/OutlineView.swift` | 文章目录（阅读区左侧栏） | 滚动 spy 经 `mrActive` 消息处理器高亮当前章节；点击 `scrollIntoView`；收起按钮 + 可见性持久化（`MR.tocVisible`） |
@@ -346,6 +351,7 @@ flowchart TB
 - **相对资源**：页面 origin 为 `madres://`，由 `LocalFileSchemeHandler` 只服务当前文档目录（前缀校验）；这是 `loadHTMLString` 用 `file://` base 时无法授权相对子资源的替代方案。
 - **阅读辅助**：内容脚本安装代码块复制按钮（`navigator.clipboard`，失败回退 `execCommand`）、图片 lightbox；进度条与 scrollspy 共用 rAF 节流。
 - **阅读位置**：payload 注入 `__mrInitialScroll` / `__mrPageKey`；滚动 250ms 去抖上报 `mrScroll`；包含 mermaid 图的文档在 `mermaid.run` 结束后二次恢复，避免异步撑高导致偏移。
+- **排版与元信息**：`ReaderAppearance.css` 注入 `<style id="mr-appearance">`（字号/版心/米黄调色板）；frontmatter 经 `window.__mrFrontmatter` 注入，由页面脚本渲染为可折叠「元信息」卡。
 
 ---
 
@@ -397,6 +403,7 @@ sequenceDiagram
 
 - **目录**：页面加载后 JS 收集 h1–h4（赋 id），`ReaderCoordinator.emitOutline()` 拉取 JSON → `AppState.outline` → 左侧目录列；页面滚动时 JS 以 rAF 节流上报视口顶部章节，经 `mrActive` WKScriptMessageHandler 回传 → `AppState.activeOutlineID` 高亮；点击通过 `scrollIntoView` 定位。标题 ≤1 个或用户折叠时目录列隐藏（与 mad-for-web 的 toc-empty / toc-collapsed 规则一致）。
 - **阅读位置**：每次装载把 `ReadingPositionStore` 中的位置注入页面（`__mrInitialScroll`），滚动停止后页面把 `{y, page}` 上报给 `mrScroll` 处理器；仅当 `page` 与当前 `loadedPage.key` 一致才落盘，快速切换文档时过期上报被丢弃。
+- **快速打开**：⌘P 首次打开时后台构建目录索引（按 skip 规则剪枝）；命中项若位于当前根内则直接 `select`（不改根目录），否则走 `openFile` 的正常导航；⌘R / 切换目录后索引失效重建。
 - **缩放**：⌘+ / ⌘- / ⌘0 调 `WKWebView.pageZoom`（0.7–2.5，一步 0.1），状态挂在 WebView 上，切文档不丢。
 
 ---
@@ -435,6 +442,8 @@ flowchart TB
 7. 所有选中/跳转必须经 `AppState.select` / `openFile` / `navigate` / `open`：历史栈与最近文件只在这一层记录；回放历史时 `isTimeTraveling` 抑制再次记录。
 8. 位置上报必须带 `pageKey` 且与当前 `loadedPage` 匹配才落盘——快速切换文档时旧页面的过期上报被丢弃。
 9. 页面 origin 必须是 `madres://`（`file://` 无法授权相对子资源）；scheme handler 的可读根目录在每次装载时更新。
+10. 偏好（字号/版心/主题）变更通过自增 `refreshToken` 原地重载，滚动位置由 `ReadingPositionStore` 保持。
+11. 判断"文件是否在当前根内"必须解析符号链接后比较（`/tmp` → `/private/tmp`），否则快速打开会误改根目录。
 
 ---
 
@@ -460,7 +469,7 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-    SRC[Swift 源码 17 个文件] -->|swiftc -target arm64-apple-macos14| BIN[build/MadReader]
+    SRC[Swift 源码 22 个文件] -->|swiftc -target arm64-apple-macos14| BIN[build/MadReader]
     RES[Resources .js / .css] --> APP
     VER[Config/Version.xcconfig] -->|版本号单源| PLIST
     PLIST[Info.plist 占位符替换] --> APP
@@ -482,7 +491,7 @@ flowchart LR
 
 | 设施 | 内容 |
 |---|---|
-| 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 7 个套件（FileNode / FileTreeLoader / TreeNavigation / AppStores / DocumentLoader / BookmarkStore / MarkdownRenderer），链接 8 个无 UI 依赖的源文件，约 100 项断言。覆盖：编码识别（UTF-8/BOM/UTF-16/GB18030/Latin-1 兜底）、路径与类型判定、目录枚举/过滤/排序、树扁平化与 ↑↓ 选择步进、README 优先选中、阅读位置存取与钳制、最近文件去重/上限/失效过滤、书签往返与损坏数据、mermaid 块识别、HTML payload 转义、页面 JS 模板契约钩子 |
+| 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 8 个套件（FileNode / FileTreeLoader / TreeNavigation / AppStores / Iteration2 / DocumentLoader / BookmarkStore / MarkdownRenderer），链接 12 个无 UI 依赖的源文件，132 项断言。覆盖：编码识别、路径与类型判定、目录枚举/过滤/排序、树扁平化与选择步进、README 优先选中、侧栏名字过滤、阅读位置存取、最近文件去重/上限、模糊匹配排序、frontmatter 解析、快速打开索引、偏好钳制/序列化/CSS、书签往返、mermaid 块识别、HTML payload 转义与页面模板契约 |
 | 资产一致性 `make icon-check` | 重新生成 AppIcon，与仓库比对文件集、像素尺寸与 `Contents.json`（不比 PNG 字节，避免跨 macOS 版本抖动；本地字节级验证用 `make icon && git diff`） |
 | CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner，只读权限，push / PR / 手动触发）：`make build` → `make test` → `make icon-check` |
 | 打包目标 `make dmg` | ad-hoc 签名的本地备份 / 内测分发包 |
@@ -499,6 +508,7 @@ flowchart LR
 - **动目录持久化**：目录访问统一经 `BookmarkStore` 解析（安全作用域调用在非沙盒下为 no-op），保持书签键与迁移逻辑稳定。
 - **新增导航入口**：菜单/快捷键/链接/拖放都必须走 `AppState.select` / `openFile` / `navigate`——绕过它们会丢历史与最近文件。
 - **动页面 origin**：相对资源依赖 `madres://` 与 `LocalFileSchemeHandler` 的目录白名单；不要把 base 改回 `file://`，否则图片与同目录链接全部失效。
+- **动"当前根内"判断**：一律先 `standardizedFileURL.resolvingSymlinksInPath()` 再比较（快速打开、链接跳转都依赖它）。
 - **新增/修改测试**：在 `Tests/<Module>Tests.swift` 中加套件，并在 `Tests/main.swift` 注册；断言统一走 `TestRunner`。
 - **改动品牌图形**：跑 `make icon` 重新生成 AppIcon，再 `make icon-check` 确认无漂移。
 - **提交前**：`make ci`（build + test）必须通过。

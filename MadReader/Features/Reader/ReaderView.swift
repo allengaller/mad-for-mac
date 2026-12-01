@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 /// Renders the selected Markdown file in a reusable WKWebView.
@@ -12,7 +13,8 @@ struct ReaderView: View {
     var body: some View {
         Group {
             if let file = state.selectedFile {
-                WebViewHost(coordinator: coordinator, file: file, refresh: state.refreshToken)
+                WebViewHost(coordinator: coordinator, file: file,
+                                refresh: state.refreshToken, appearance: state.appearance)
                     .onChange(of: file.id) { _, _ in
                         // The new page starts clean; stale marks, counters and
                         // the previous document's outline would only confuse.
@@ -156,6 +158,33 @@ final class ReaderCoordinator: ObservableObject {
     func zoomOut() { applyZoom(pageZoom - 0.1) }
     func resetZoom() { applyZoom(1.0) }
 
+    /// Print the rendered document through the standard macOS print panel.
+    func printDocument() {
+        guard let window = webView.window else { return }
+        let operation = webView.printOperation(with: NSPrintInfo.shared)
+        operation.showsPrintPanel = true
+        operation.showsProgressPanel = true
+        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    /// Export the rendered document as PDF via a save panel.
+    func exportPDF(suggestedName: String) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.nameFieldStringValue = suggestedName
+        panel.begin { [weak self] response in
+            guard response == .OK, let destination = panel.url, let self else { return }
+            self.webView.createPDF(configuration: WKPDFConfiguration()) { result in
+                switch result {
+                case .success(let data):
+                    try? data.write(to: destination)
+                case .failure:
+                    NSSound.beep()
+                }
+            }
+        }
+    }
+
     private func applyZoom(_ value: CGFloat) {
         let clamped = min(max(value, 0.7), 2.5)
         pageZoom = (clamped * 10).rounded() / 10
@@ -298,6 +327,7 @@ struct WebViewHost: NSViewRepresentable {
     let coordinator: ReaderCoordinator
     let file: FileNode
     let refresh: Int
+    let appearance: ReaderAppearance
 
     func makeNSView(context: Context) -> WKWebView { coordinator.webView }
 
@@ -314,12 +344,16 @@ struct WebViewHost: NSViewRepresentable {
         // Position read happens on main (store is main-thread only).
         let initialScroll = ReadingPositionStore.shared.position(for: url)
         let pageKey = String(generation)
+        let appearanceCSS = appearance.css
         DispatchQueue.global(qos: .userInitiated).async {
-            let source = DocumentLoader.loadSource(at: url)
-            let needsMermaid = MarkdownRenderer.needsMermaid(source)
-            let html = MarkdownRenderer.render(source: source, baseURL: base,
+            let loaded = DocumentLoader.loadSource(at: url)
+            let split = Frontmatter.split(loaded)
+            let needsMermaid = MarkdownRenderer.needsMermaid(split.body)
+            let html = MarkdownRenderer.render(source: split.body, baseURL: base,
                                                initialScroll: initialScroll,
-                                               pageKey: pageKey)
+                                               pageKey: pageKey,
+                                               frontmatter: split.metadata,
+                                               appearanceCSS: appearanceCSS)
             DispatchQueue.main.async {
                 coordinator.load(html, baseURL: base, generation: generation, needsMermaid: needsMermaid)
             }

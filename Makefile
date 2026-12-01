@@ -44,6 +44,10 @@ TESTSRCS := $(SRC)/Models/FileNode.swift \
             $(SRC)/Models/TreeNavigation.swift \
             $(SRC)/Models/ReadingPositionStore.swift \
             $(SRC)/Models/RecentFilesStore.swift \
+            $(SRC)/Models/FuzzyMatcher.swift \
+            $(SRC)/Models/Frontmatter.swift \
+            $(SRC)/Models/QuickOpenIndex.swift \
+            $(SRC)/Models/ReaderAppearance.swift \
             $(SRC)/Models/DocumentLoader.swift \
             $(SRC)/Models/BookmarkStore.swift \
             $(SRC)/Features/Reader/MarkdownRenderer.swift

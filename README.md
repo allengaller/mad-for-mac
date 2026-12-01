@@ -7,7 +7,8 @@
 ## 特性
 
 - **目录即书库** — ⌘O 选目录、拖放到窗口 / Dock 图标、`open -a` 打开；只索引 `.md / .markdown / .mdown / .mkd`，打开目录自动优先选中 `README.md` / `index.md`。
-- **懒加载文件树** — 后台枚举、展开才读取，过滤 `.git` / `node_modules` 等噪音目录；几万个文件不卡。
+- **懒加载文件树** — 后台枚举、展开才读取，过滤 `.git` / `node_modules` 等噪音目录；几万个文件不卡。侧栏顶部可按文件名即时过滤。
+- **快速打开 ⌘P** — 目录级 Markdown 索引 + 模糊匹配，回车或点击直达；⌘R / 切换目录后自动重建索引。
 - **秒开离线渲染** — WKWebView 单例复用 + 本地 marked.js / highlight.js，零第三方依赖；文档内的远程资源被 `WKContentRuleList` 阻断，外链点击仍交浏览器。
 - **Mermaid 图** — 只对含 `mermaid` 代码块的文档注入运行时（3.4MB 大库不拖累普通文档），流程图 / 时序图离线渲染，跟随系统明暗主题重绘。
 - **自动刷新** — FSEvents 监听目录：`git pull`、增删文件自动更新文件树；当前文件被外部修改才重读，不打断滚动位置（⌘R 手动全量刷新）。
@@ -15,8 +16,10 @@
 - **页内查找 ⌘F** — 实时高亮全部匹配、n/N 计数、↑↓ / Enter 循环跳转、Esc 关闭。
 - **文章目录 ⇧⌘T** — 目录固定在阅读区左侧（布局与 mad-for-web 一致），滚动时高亮当前章节，点击直达；折叠状态跨启动记忆。
 - **导航记忆** — 前进 / 后退（⌘[ / ⌘]）、最近文件（菜单 + 欢迎页）、每篇文档的阅读位置（跨启动恢复）；失效的目录 / 文件条目自动过滤。
-- **阅读增强** — 代码块一键复制、图片点击放大（lightbox）、顶部阅读进度条。
-- **键盘流** — ↑↓ 切换文件（阅读区内同样有效）、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。个人自用为主，不走上架 / 对外分发。
+- **阅读增强** — 代码块一键复制、图片点击放大（lightbox）、顶部阅读进度条、frontmatter 折叠为「元信息」卡。
+- **排版偏好** — 字号、版心宽度与米黄主题（菜单「阅读偏好」），修改即生效并跨启动记忆。
+- **导出与定位** — 打印（⇧⌘P）、导出 PDF（⇧⌘E）、在 Finder 中显示（⇧⌘O）、复制文件路径（⌥⌘C）。
+- **键盘流** — ⌘P 快速打开、↑↓ 切换文件（阅读区内同样有效）、⌘R 刷新、⌘+ / ⌘- / ⌘0 缩放；Web 内容进程崩溃时自动恢复当前页面。个人自用为主，不走上架 / 对外分发。
 
 ## 快速开始
 
@@ -93,8 +96,9 @@ flowchart LR
 mad-for-mac/
 ├── MadReader/
 │   ├── App/            # @main 入口、菜单命令、AppState、根布局
-│   ├── Models/         # 文件节点、树加载、FSEvents、书签、文档读取（编码识别）
-│   ├── Features/       # Sidebar / Reader / Outline / WelcomeScreen
+│   ├── Models/         # 文件节点、树加载/导航、FSEvents、书签、编码读取、
+│   │                    # 快速打开索引/模糊匹配、frontmatter、阅读偏好
+│   ├── Features/       # Sidebar / Reader / Outline / QuickOpen / WelcomeScreen
 │   └── Resources/      # marked.js / highlight.js / mermaid.js / page.css
 ├── Tests/              # 单元测试（harness + 按模块拆分的套件，纯 swiftc）
 ├── Scripts/            # GenerateAppIcon.swift（make icon）
