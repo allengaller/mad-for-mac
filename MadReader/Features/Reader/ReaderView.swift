@@ -148,7 +148,7 @@ final class ReaderCoordinator: ObservableObject {
     /// Last issued page, replayed verbatim if the Web content process dies
     /// (WebKit recycling, memory pressure) — a dead pane recovers instead of
     /// going permanently blank.
-    private var lastPage: (html: String, baseURL: URL, needsMermaid: Bool)?
+    private var lastPage: (html: String, baseURL: URL, assetRoot: URL, needsMermaid: Bool)?
 
     /// Page zoom driven by ⌘+/⌘-/⌘0 in the View menu. Lives on the
     /// WKWebView itself so it survives document switches.
@@ -219,7 +219,7 @@ final class ReaderCoordinator: ObservableObject {
         guard let page = lastPage,
               Date().timeIntervalSince(lastReplayAt) > 3 else { return }
         lastReplayAt = Date()
-        fileScheme.setRoot(page.baseURL)
+        fileScheme.setRoot(page.assetRoot)
         setMermaidRuntimeInstalled(page.needsMermaid)
         webView.loadHTMLString(page.html, baseURL: Self.pageBase(for: page.baseURL))
     }
@@ -236,6 +236,18 @@ final class ReaderCoordinator: ObservableObject {
         return components.url ?? directory
     }
 
+    /// Subresource scope for a document: the open library folder when the
+    /// document lives inside it, so `../` images and attachments outside the
+    /// document's own directory still load. Documents opened from outside the
+    /// library keep their own directory as the scope.
+    private static func assetRoot(for directory: URL, libraryRoot: URL?) -> URL {
+        guard let libraryRoot else { return directory }
+        let root = libraryRoot.standardizedFileURL.resolvingSymlinksInPath().path
+        let doc = directory.standardizedFileURL.resolvingSymlinksInPath().path
+        guard doc == root || doc.hasPrefix(root + "/") else { return directory }
+        return libraryRoot.standardizedFileURL
+    }
+
     /// Registers a load request and returns its generation token, or nil when
     /// `url` (+ refresh token) is already the document on screen.
     func requestLoadIfNeeded(for url: URL, refresh: Int) -> Int? {
@@ -246,13 +258,14 @@ final class ReaderCoordinator: ObservableObject {
         return requestGeneration
     }
 
-    func load(_ html: String, baseURL: URL, generation: Int, needsMermaid: Bool) {
+    func load(_ html: String, baseURL: URL, libraryRoot: URL?, generation: Int, needsMermaid: Bool) {
         guard generation == requestGeneration else { return }
-        lastPage = (html, baseURL, needsMermaid)
+        let assetRoot = Self.assetRoot(for: baseURL, libraryRoot: libraryRoot)
+        lastPage = (html, baseURL, assetRoot, needsMermaid)
         if let url = requestedURL {
             loadedPage = (String(generation), url)
         }
-        fileScheme.setRoot(baseURL)
+        fileScheme.setRoot(assetRoot)
         setMermaidRuntimeInstalled(needsMermaid)
         webView.loadHTMLString(html, baseURL: Self.pageBase(for: baseURL))
     }
@@ -345,17 +358,21 @@ struct WebViewHost: NSViewRepresentable {
         let initialScroll = ReadingPositionStore.shared.position(for: url)
         let pageKey = String(generation)
         let appearanceCSS = appearance.css
+        // Captured on main: AppState is main-actor bound.
+        let libraryRoot = AppState.shared.rootFolder
         DispatchQueue.global(qos: .userInitiated).async {
             let loaded = DocumentLoader.loadSource(at: url)
             let split = Frontmatter.split(loaded)
-            let needsMermaid = MarkdownRenderer.needsMermaid(split.body)
-            let html = MarkdownRenderer.render(source: split.body, baseURL: base,
+            let body = Wikilinks.rewrite(split.body, documentURL: url, root: libraryRoot)
+            let needsMermaid = MarkdownRenderer.needsMermaid(body)
+            let html = MarkdownRenderer.render(source: body, baseURL: base,
                                                initialScroll: initialScroll,
                                                pageKey: pageKey,
                                                frontmatter: split.metadata,
                                                appearanceCSS: appearanceCSS)
             DispatchQueue.main.async {
-                coordinator.load(html, baseURL: base, generation: generation, needsMermaid: needsMermaid)
+                coordinator.load(html, baseURL: base, libraryRoot: libraryRoot,
+                                 generation: generation, needsMermaid: needsMermaid)
             }
         }
     }

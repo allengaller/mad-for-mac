@@ -14,7 +14,7 @@ struct QuickOpenPanel: View {
         return state.quickOpenEntries
             .compactMap { entry -> (QuickOpenEntry, Int)? in
                 guard let score = FuzzyMatcher.score(query: trimmed,
-                                                     candidate: entry.relativePath)
+                                                     candidate: entry.searchKey)
                 else { return nil }
                 return (entry, score)
             }

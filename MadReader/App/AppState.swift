@@ -156,6 +156,7 @@ final class AppState: ObservableObject {
         quickOpenEntries = []
         quickOpenRoot = nil
         sidebarFilter = ""
+        MarkdownPathIndex.shared.invalidate()
         guard let url else {
             watcher.stop()
             accessedURL?.stopAccessingSecurityScopedResource()
@@ -178,6 +179,9 @@ final class AppState: ObservableObject {
         pendingAutoSelect = true
         // Track the folder so tree and document refresh on external changes.
         watcher.start(url: url)
+        // Warm the wikilink path index so the first `[[link]]` document does
+        // not pay the folder scan before it renders.
+        DispatchQueue.global(qos: .utility).async { _ = MarkdownPathIndex.shared.snapshot(for: url) }
         // Kick off the (async) load; selection happens in the completion callback
         // once children actually exist — this eliminates the old race condition.
         loadChildren(of: root)
@@ -201,6 +205,7 @@ final class AppState: ObservableObject {
         guard rootNode != nil else { return }
         reloadLoadedFolders()
         quickOpenRoot = nil  // rebuilt lazily on the next ⌘P
+        MarkdownPathIndex.shared.invalidate()  // wikilink targets may have moved
         refreshToken += 1
     }
 

@@ -50,7 +50,8 @@ TESTSRCS := $(SRC)/Models/FileNode.swift \
             $(SRC)/Models/ReaderAppearance.swift \
             $(SRC)/Models/DocumentLoader.swift \
             $(SRC)/Models/BookmarkStore.swift \
-            $(SRC)/Features/Reader/MarkdownRenderer.swift
+            $(SRC)/Features/Reader/MarkdownRenderer.swift \
+            $(SRC)/Models/Wikilinks.swift
 TESTBIN  := $(BUILDDIR)/MadReaderTests
 
 .PHONY: all gen build run test ci icon icon-check dmg clean resources help probe

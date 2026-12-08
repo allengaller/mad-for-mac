@@ -99,12 +99,13 @@ flowchart TB
 | `Models/FileTreeLoader.swift` | 单层目录枚举、过滤、排序 | 预取 `isDirectoryKey` 避免逐项 `stat`；文件夹优先 + 大小写不敏感排序；跳过 `.git`、`node_modules`、隐藏目录等 |
 | `Models/TreeNavigation.swift` | 纯函数：可见行扁平化、↑↓ 选择步进、README/index 优先选中、侧栏名字过滤 | 不依赖 SwiftUI / 文件系统；展开语义与钳制边界由单测覆盖 |
 | `Models/FuzzyMatcher.swift` | 快速打开的模糊匹配与排序 | 子串优先于子序列，位置/连续/词首加分；纯函数、单测覆盖 |
-| `Models/QuickOpenIndex.swift` | 目录级 Markdown 索引（后台构建） | 复用侧栏 skip 规则；符号链接解析后计算相对路径 |
+| `Models/QuickOpenIndex.swift` | 目录级 Markdown 索引（后台构建） | 复用侧栏 skip 规则；符号链接解析后计算相对路径；条目预存小写 `searchKey` 供 ⌘P 打分；上限 50 万篇 |
+| `Models/Wikilinks.swift` | `[[wikilink]]` 改写 + 全库路径索引 | 渲染前把双链改写成相对 Markdown 链接（跳过围栏/行内代码/`![[嵌入]]`）；解析顺序：文档相对 → 索引精确路径 → 路径后缀 → 同名唯一；`MarkdownPathIndex` 按书库根缓存，⌘R / 换根失效，打开目录时预热 |
 | `Models/Frontmatter.swift` | 拆分 YAML frontmatter 与正文 | 支持 CRLF / 空元数据 / EOF 结束标记；原文保留兜底 |
 | `Models/ReaderAppearance.swift` | 字号 / 版心 / 米黄主题偏好 | Codable 持久化 + 钳制；生成注入页面的 CSS（米黄通过覆写调色板变量） |
 | `Models/ReadingPositionStore.swift` | 每篇文档的滚动位置（按路径持久化） | 带时间戳的 LRU 裁剪（200 条上限）；主线程访问 |
 | `Models/RecentFilesStore.swift` | 最近文件（路径列表，最多 8 条） | 去重置顶；读取时过滤已删除文件 |
-| `Features/Reader/LocalFileSchemeHandler.swift` | `madres://` 自定义 scheme 提供当前文档目录下的本地文件 | 前缀校验防目录穿越；替代 `loadHTMLString` 无法授权的 file:// 子资源 |
+| `Features/Reader/LocalFileSchemeHandler.swift` | `madres://` 自定义 scheme 提供本地子资源 | 前缀校验防目录穿越；替代 `loadHTMLString` 无法授权的 file:// 子资源；作用域为所选书库根目录（文档在其外时退化为文档目录），`../` 跨目录图片可加载 |
 | `Models/FolderWatcher.swift` | FSEvents 递归监听 + 0.5s 去抖 | C 回调经 `Unmanaged` 圈主线程；事件批量合并后一次回调 |
 | `Models/BookmarkStore.swift` | 最后目录 / 最近目录持久化 | security-scoped bookmark；首次启动从旧路径键迁移；失效条目自动丢弃 |
 | `Models/DocumentLoader.swift` | 读文件 + 编码识别 | UTF-16(BOM) → UTF-8 → GB18030 → Latin-1 兜底；`mappedIfSafe` 读大文件 |
@@ -291,7 +292,7 @@ sequenceDiagram
     participant W as WKWebView
     V->>C: requestLoadIfNeeded(A, refresh) → gen=7
     Note over C: 同一 (url, refresh) 重复调用返回 nil<br/>避免 SwiftUI 每次重绘都重载页面
-    V->>Q: async 读取 A + 组装 HTML
+    V->>Q: async 读取 A + 双链改写 + 组装 HTML
     V->>C: 用户快速切换到 B → gen=8
     Q-->>C: A 完成（gen=7）
     C->>C: gen ≠ 8 → 丢弃
@@ -491,7 +492,7 @@ flowchart LR
 
 | 设施 | 内容 |
 |---|---|
-| 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 8 个套件（FileNode / FileTreeLoader / TreeNavigation / AppStores / Iteration2 / DocumentLoader / BookmarkStore / MarkdownRenderer），链接 12 个无 UI 依赖的源文件，132 项断言。覆盖：编码识别、路径与类型判定、目录枚举/过滤/排序、树扁平化与选择步进、README 优先选中、侧栏名字过滤、阅读位置存取、最近文件去重/上限、模糊匹配排序、frontmatter 解析、快速打开索引、偏好钳制/序列化/CSS、书签往返、mermaid 块识别、HTML payload 转义与页面模板契约 |
+| 单元测试 `make test` | 纯 `swiftc`：`Tests/TestHarness.swift` + 9 个套件（FileNode / FileTreeLoader / TreeNavigation / AppStores / Iteration2 / DocumentLoader / BookmarkStore / MarkdownRenderer / Wikilink），链接 13 个无 UI 依赖的源文件，151 项断言。覆盖：编码识别、路径与类型判定、目录枚举/过滤/排序、树扁平化与选择步进、README 优先选中、侧栏名字过滤、阅读位置存取、最近文件去重/上限、模糊匹配排序、frontmatter 解析、快速打开索引、偏好钳制/序列化/CSS、书签往返、mermaid 块识别、HTML payload 转义与页面模板契约、双链解析/代码块跳过/编码与索引重建 |
 | 资产一致性 `make icon-check` | 重新生成 AppIcon，与仓库比对文件集、像素尺寸与 `Contents.json`（不比 PNG 字节，避免跨 macOS 版本抖动；本地字节级验证用 `make icon && git diff`） |
 | CI `.github/workflows/ci.yml` | GitHub Actions（macOS runner，只读权限，push / PR / 手动触发）：`make build` → `make test` → `make icon-check` |
 | 打包目标 `make dmg` | ad-hoc 签名的本地备份 / 内测分发包 |
